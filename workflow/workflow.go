@@ -280,3 +280,21 @@ type EventPage struct {
 	Limit         int
 	MaxBytes      int64
 }
+
+// AmendRequest 修订请求(M2 段三;对位上游 amend 省略字段三态):Script nil=
+// 沿用前驱图与脚本只改设置;MaxConcurrency nil=沿用前驱 caps(非 nil 须 ≥1);
+// SubagentModel nil=沿用、指向空串=解除。Script==nil 且仅 MaxConcurrency 且
+// 前驱在飞→就地 retune 不铸新 run(上游同款特例)。
+type AmendRequest struct {
+	RunID          string `json:"runId"`
+	Script         *Spec  `json:"script,omitempty"`
+	MaxConcurrency *int   `json:"maxConcurrency,omitempty"`
+	SubagentModel  *string `json:"subagentModel,omitempty"`
+}
+
+// AmendResult 修订回执(SupersededRunID 空=就地 retune;否则=被停/被标的前驱,
+// lineage 呈现用)。
+type AmendResult struct {
+	RunID           string `json:"runId"`
+	SupersededRunID string `json:"supersededRunId,omitempty"`
+}

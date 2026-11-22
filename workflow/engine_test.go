@@ -254,14 +254,37 @@ func TestProviderStopVsModelError(t *testing.T) {
 	if err := e.Resume(id2); err != ErrNotResumable {
 		t.Fatalf("errored resume 想拒,得 %v", err)
 	}
-	// provider 的 run 可 resume:换掉失败行为后恢复成功。
-	fx.behaviors["b"] = nil
+	// M2:provider 的 run 可 resume,但 failed 残行**复现 rejection**(M1 重跑
+	// 简化废止,对位上游「completed/failed 行 cached 短路」)——仍是 stopped/
+	// provider;重试面=Amend(失败节点不在完成前缀→重执行)。
 	if err := e.Resume(id); err != nil {
 		t.Fatalf("provider resume:%v", err)
 	}
 	s3 := waitSettled(t, e, id)
-	if s3.Status != StatusCompleted {
-		t.Fatalf("恢复后终态=%s", s3.Status)
+	if s3.Status != StatusStopped || s3.StopReason != StopProvider {
+		t.Fatalf("复现终态=%s+%s,想 stopped/provider", s3.Status, s3.StopReason)
+	}
+	fx.behaviors["b"] = nil
+	res, err := e.Amend(AmendRequest{RunID: id})
+	if err != nil {
+		t.Fatalf("amend 重试:%v", err)
+	}
+	if res.SupersededRunID != id {
+		t.Fatalf("amend 前驱=%s,想 %s", res.SupersededRunID, id)
+	}
+	s4 := waitSettled(t, e, res.RunID)
+	if s4.Status != StatusCompleted {
+		t.Fatalf("amend 重试终态=%s(%v)", s4.Status, s4.Error)
+	}
+	// a 完成前缀缓存命中不重执行;b 重执行恰一次(amend 后)。
+	if n := fx.count("a"); n != 1 {
+		t.Fatalf("a 执行 %d 次(想 1=仅前世)", n)
+	}
+	if n := fx.count("b"); n != 2 {
+		t.Fatalf("b 执行 %d 次(想 2=首败+amend 重试)", n)
+	}
+	if err := e.Resume(id); err == nil {
+		t.Fatal("superseded 前驱 resume 应拒(活的是后继)")
 	}
 }
 

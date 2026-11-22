@@ -43,11 +43,17 @@ type NodeOutcome struct {
 	Err    *NodeError
 }
 
-// 引擎级错误(对位上游 resume/resolve 拒绝词)。
+// 引擎级错误(对位上游 resume/resolve/amend/retune 拒绝词)。
 var (
 	ErrNotFound      = errors.New("workflow: run 不存在")
 	ErrNotResumable  = errors.New("workflow: run 不可恢复(errored 只能修订;superseded 活的是后继)")
 	ErrAlreadyRunning = errors.New("workflow: run 已在飞(本进程)")
+	// ErrSuperseded amend 预检拒:前驱已被后继取代(死世代成员,修订活后继)。
+	ErrSuperseded = errors.New("workflow: 前驱已被后继取代")
+	// ErrNotLive retune 拒:run 不在本进程在飞。
+	ErrNotLive = errors.New("workflow: run 不在本进程在飞")
+	// ErrUnchanged retune/amend 拒:并发上界与现值相等(零副作用)。
+	ErrUnchanged = errors.New("workflow: 并发上界未变")
 )
 
 // DefaultConcurrency 默认并发起点(对位上游 resolveWorkflowDefaultConcurrency:
@@ -83,7 +89,9 @@ type Engine struct {
 	esc  *registry
 }
 
-// NewEngine 构造。
+// NewEngine 构造(含孤儿收敛:本实例零在飞⇒盘上非终态 run.json 皆死进程
+// 遗物,落盘 stopped/interrupted——对位上游 reconcileOrphanRuns「构造即
+// 收敛」;同进程多引擎共享 journal 不支持)。
 func NewEngine(cfg Config) (*Engine, error) {
 	if cfg.Journal == nil || cfg.Executor == nil {
 		return nil, fmt.Errorf("workflow: Journal 与 Executor 必填")
@@ -92,10 +100,34 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if defC == nil {
 		defC = DefaultConcurrency
 	}
-	return &Engine{
+	e := &Engine{
 		runs: map[string]*run{}, jr: cfg.Journal, exec: cfg.Executor,
 		defC: defC, esc: newRegistry(),
-	}, nil
+	}
+	if err := e.reconcileOrphans(); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// reconcileOrphans 构造期孤儿收敛(M2 段三;Resume 内惰性收敛保留为防御)。
+func (e *Engine) reconcileOrphans() error {
+	runs, err := e.jr.ListRuns()
+	if err != nil {
+		return fmt.Errorf("workflow: 孤儿收敛扫盘失败: %w", err)
+	}
+	for _, rec := range runs {
+		if rec.Status.Terminal() {
+			continue
+		}
+		rec.Status = StatusStopped
+		rec.StopReason = StopInterrupted
+		rec.TimeUpdated = time.Now().UTC()
+		if err := e.jr.WriteRun(rec.ID, rec); err != nil {
+			return fmt.Errorf("workflow: 孤儿收敛落盘失败(%s): %w", rec.ID, err)
+		}
+	}
+	return nil
 }
 
 // 节点内存态。
@@ -166,49 +198,95 @@ func (e *Engine) Submit(spec Spec) (string, error) {
 	if caps < 0 {
 		return "", fmt.Errorf("workflow: maxConcurrency 非法(%d)", caps)
 	}
-	id := shortid.Hex("wf", 4)
+	r := newRun(shortid.Hex("wf", 4), spec, caps, flat, order, RunUsage{}, 0, "")
+	return e.launch(r, nil)
+}
+
+// newRun run 构造(Submit/Amend 共用;usage/activeAcc/resumedFrom 为 lineage
+// 继承注入点——amend 传前代 spentTokens、各世活动时长之和与前驱 id)。
+func newRun(id string, spec Spec, caps int, flat []Step, order []string, usage RunUsage, activeAcc time.Duration, resumedFrom string) *run {
 	now := time.Now().UTC()
 	rec := RunRecord{
 		ID: id, ParentSession: spec.ParentSession, Cwd: spec.Cwd, Name: spec.Name,
 		ScriptText: spec.ScriptText, ScriptHash: InputHash(spec.ScriptText),
-		SubagentModel: spec.SubagentModel,
+		SubagentModel: spec.SubagentModel, ResumedFrom: resumedFrom,
 		Args: spec.Args, ToolCallID: spec.ToolCallID,
-		CapsMaxConcurrency: caps, Status: StatusRunning,
+		CapsMaxConcurrency: caps, SpentTokens: usage.SpentTokens, Status: StatusRunning,
 		Graph: spec.Graph, TimeCreated: now, TimeUpdated: now,
+		ActiveDurationMs: activeAcc.Milliseconds(),
 	}
 	r := &run{
 		id: id, frag: id[2:], rec: rec, order: order,
 		nodes: map[string]*nodeState{}, phases: spec.Graph.Phases,
 		phaseStarted: map[string]bool{}, actorOrd: map[string]int{},
 		actorBusy: map[string]bool{}, caps: caps, doneCh: make(chan struct{}),
-		activeStart: now,
+		activeStart: now, activeAcc: activeAcc, usage: usage,
 	}
 	for _, st := range flat {
 		r.nodes[st.SiteID] = &nodeState{step: st, phase: phaseOf(spec.Graph, st.SiteID), status: nodeQueued}
 	}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
+	return r
+}
 
+// launch 注册+起跑(Submit/Amend 共用;imports=amend 缓存导入,拓扑序物化
+// journal 节点行+cached 事件)。写序:run-started→run.json→导入物化→pump。
+func (e *Engine) launch(r *run, imports map[string]*importEntry) (string, error) {
 	e.mu.Lock()
-	e.runs[id] = r
+	e.runs[r.id] = r
 	e.mu.Unlock()
 
-	phaseNames := make([]string, 0, len(spec.Graph.Phases))
-	for _, p := range spec.Graph.Phases {
+	phaseNames := make([]string, 0, len(r.phases))
+	for _, p := range r.phases {
 		phaseNames = append(phaseNames, p.Name)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if jerr := e.emit(r, EvRunStarted, map[string]any{
-		"name": spec.Name, "maxConcurrency": caps,
+	started := map[string]any{
+		"name": r.rec.Name, "maxConcurrency": r.caps,
 		"defaultConcurrency": e.defC(), "phaseNames": phaseNames,
-	}); jerr != nil {
+	}
+	if r.rec.ResumedFrom != "" {
+		started["resumedFrom"] = r.rec.ResumedFrom
+		started["imported"] = len(imports)
+	}
+	if jerr := e.emit(r, EvRunStarted, started); jerr != nil {
 		return "", e.abandon(r, jerr)
 	}
-	if jerr := e.jr.WriteRun(id, &r.rec); jerr != nil {
+	if jerr := e.jr.WriteRun(r.id, &r.rec); jerr != nil {
 		return "", e.abandon(r, jerr)
+	}
+	bornLane := map[string]bool{}
+	for _, site := range r.order {
+		im := imports[site]
+		if im == nil {
+			continue
+		}
+		n := r.nodes[site]
+		if !bornLane[im.agent] { // 车道出生行(导入车道不派发,出生行在此补)
+			bornLane[im.agent] = true
+			_ = e.jr.AppendActor(r.id, &ActorRecord{
+				Type: "actor", SiteID: im.agent, Ordinal: im.ord, Name: im.agent,
+				Model: r.rec.SubagentModel, Time: time.Now().UTC(),
+			})
+		}
+		if !r.phaseStarted[n.phase] {
+			r.phaseStarted[n.phase] = true
+			_ = e.emit(r, EvPhaseStarted, map[string]any{"phase": n.phase})
+		}
+		_ = e.jr.AppendActor(r.id, &ActorRecord{
+			Type: "node", SiteID: site, Ordinal: 0, NodeKind: n.step.Kind,
+			ActorSite: im.agent, ActorOrd: im.ord, Status: "completed",
+			InputHash: im.hash, Result: im.result, Usage: &im.usage,
+			Time: time.Now().UTC(),
+		})
+		_ = e.emit(r, EvNodeSettled, map[string]any{
+			"siteId": site, "ordinal": 0, "status": "completed", "cached": true,
+			"usage": map[string]any{"inputTokens": im.usage.InputTokens, "outputTokens": im.usage.OutputTokens},
+		})
 	}
 	e.pump(r)
-	return id, nil
+	return r.id, nil
 }
 
 // abandon 提交期落盘失败:摘活+置 errored(零 journal 依赖的内存终态)。
@@ -454,7 +532,7 @@ func (e *Engine) finish(r *run, plan settlePlan) {
 	close(r.doneCh)
 }
 
-// Cancel 取消在飞 run(initiator=user|model|superseded;M2 amend 用后者)。
+// Cancel 取消在飞 run(initiator=user|model|superseded;amend 用后者)。
 // 未知/已终局 run 返回 false(对位上游 cancel 语义)。
 func (e *Engine) Cancel(runID, initiator string) bool {
 	e.mu.Lock()
@@ -480,10 +558,272 @@ func (e *Engine) Cancel(runID, initiator string) bool {
 	return true
 }
 
+// RetuneConcurrency 就地改在飞 run 并发上界(三同步片=单临界区:换 caps+
+// run-caps-changed 事件+写 run.json;抬高后临界区内 pump 放量;只收紧不动
+// 在飞=信号量语义自然收敛)。拒绝:not_live/unchanged/<1 非法。
+func (e *Engine) RetuneConcurrency(runID string, maxConcurrency int) error {
+	if maxConcurrency < 1 {
+		return fmt.Errorf("workflow: maxConcurrency 非法(%d)", maxConcurrency)
+	}
+	e.mu.Lock()
+	r := e.runs[runID]
+	e.mu.Unlock()
+	if r == nil {
+		return ErrNotLive
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.settled {
+		return ErrNotLive
+	}
+	if r.caps == maxConcurrency {
+		return ErrUnchanged
+	}
+	prev := r.caps
+	r.caps = maxConcurrency
+	r.rec.CapsMaxConcurrency = maxConcurrency
+	if jerr := e.emit(r, EvRunCapsChanged, map[string]any{
+		"maxConcurrency": maxConcurrency, "previous": prev,
+	}); jerr != nil {
+		return fmt.Errorf("workflow: retune 事件落盘失败: %w", jerr)
+	}
+	if jerr := e.jr.WriteRun(r.id, &r.rec); jerr != nil {
+		return fmt.Errorf("workflow: retune 落盘失败: %w", jerr)
+	}
+	if maxConcurrency > prev {
+		e.pump(r) // 抬高立即放量(临界区内——caps 已换,新派发即按新界)
+	}
+	return nil
+}
+
+// importEntry 缓存导入条目(planImport 产出;launch 物化)。
+type importEntry struct {
+	agent  string
+	ord    int // 新 run 车道出生序(导入序分配)
+	result json.RawMessage
+	usage  Usage
+	hash   string
+}
+
+// Amend 修订:预检→(特例:只改 caps 且前驱在飞→就地 retune)→铸新 id→停
+// 前驱 await 结算→前驱标 superseded_by→缓存导入→startNewRun(M2 段三;
+// 设计件「M2 段三设计增补」为语义真源)。预检拒绝零副作用。
+func (e *Engine) Amend(req AmendRequest) (AmendResult, error) {
+	prev, ok := e.jr.ReadRun(req.RunID)
+	if !ok {
+		return AmendResult{}, ErrNotFound
+	}
+	if prev.SupersededBy != "" {
+		return AmendResult{}, ErrSuperseded
+	}
+	// 规格归一:Script nil=沿用前驱图与脚本;字段空=继承(省略三态)。
+	spec := Spec{Name: prev.Name, ScriptText: prev.ScriptText, Args: prev.Args, Graph: prev.Graph}
+	if req.Script != nil {
+		spec = *req.Script
+		if spec.ScriptText == "" {
+			spec.ScriptText = prev.ScriptText
+		}
+		if spec.Name == "" {
+			spec.Name = prev.Name
+		}
+		if spec.Args == nil {
+			spec.Args = prev.Args
+		}
+	}
+	caps := prev.CapsMaxConcurrency
+	if req.MaxConcurrency != nil {
+		caps = *req.MaxConcurrency
+	}
+	if caps < 1 {
+		return AmendResult{}, fmt.Errorf("workflow: maxConcurrency 非法(%d)", caps)
+	}
+	model := prev.SubagentModel
+	if req.SubagentModel != nil {
+		model = *req.SubagentModel
+	}
+
+	// 就地 retune 特例:不换脚本/模型,只调 caps,且前驱在飞(上游「只带
+	// max_concurrency 对在飞 run 不铸新 run」)。
+	if req.Script == nil && req.SubagentModel == nil && req.MaxConcurrency != nil {
+		e.mu.Lock()
+		live := e.runs[req.RunID]
+		e.mu.Unlock()
+		if live != nil {
+			live.mu.Lock()
+			settled := live.settled
+			live.mu.Unlock()
+			if !settled {
+				if err := e.RetuneConcurrency(req.RunID, caps); err != nil {
+					return AmendResult{}, err
+				}
+				return AmendResult{RunID: req.RunID}, nil
+			}
+		}
+		// 前驱已终态:走铸新(设置修订,全图缓存命中后立即完结)。
+	}
+
+	order, flat, err := validateSpec(spec)
+	if err != nil {
+		return AmendResult{}, err
+	}
+	spec.MaxConcurrency, spec.SubagentModel = caps, model
+	newID := shortid.Hex("wf", 4)
+
+	// 停前驱(在飞)+await 结算(finish close doneCh;坏执行器不归返也只
+	// 阻塞本调用,run 终局不受影响)→前驱标 superseded_by(活 run 内存 rec
+	// 与盘面一致落——GetTask 活 run 走内存投影;纯盘 run 直改盘面副本)。
+	e.mu.Lock()
+	live := e.runs[req.RunID]
+	e.mu.Unlock()
+	if live != nil {
+		live.mu.Lock()
+		settled := live.settled
+		live.mu.Unlock()
+		if !settled {
+			e.Cancel(req.RunID, string(StopSuperseded))
+			<-live.doneCh
+		}
+		live.mu.Lock()
+		if live.rec.SupersededBy != "" { // 并发 amend 防御复核
+			live.mu.Unlock()
+			return AmendResult{}, ErrSuperseded
+		}
+		live.rec.SupersededBy = newID
+		marked := live.rec
+		live.mu.Unlock()
+		if err := e.jr.WriteRun(req.RunID, &marked); err != nil {
+			return AmendResult{}, fmt.Errorf("workflow: 前驱 superseded_by 落盘失败: %w", err)
+		}
+	} else {
+		fresh, ok := e.jr.ReadRun(req.RunID)
+		if !ok {
+			return AmendResult{}, ErrNotFound
+		}
+		if fresh.SupersededBy != "" {
+			return AmendResult{}, ErrSuperseded
+		}
+		fresh.SupersededBy = newID
+		if err := e.jr.WriteRun(req.RunID, fresh); err != nil {
+			return AmendResult{}, fmt.Errorf("workflow: 前驱 superseded_by 落盘失败: %w", err)
+		}
+	}
+
+	// 缓存导入规划+run 构造(lineage 继承:spentTokens/各世活动时长)。
+	imports := e.planImport(spec, order, flat, prev, model)
+	usage := RunUsage{SpentTokens: prev.SpentTokens}
+	activeAcc := time.Duration(prev.ActiveDurationMs) * time.Millisecond
+	r := newRun(newID, spec, caps, flat, order, usage, activeAcc, prev.ID)
+	for _, site := range order {
+		im := imports[site]
+		if im == nil {
+			continue
+		}
+		n := r.nodes[site]
+		n.status = nodeCompleted
+		n.output = im.result
+		n.usage = im.usage
+		n.inputHash = im.hash
+		r.actorOrd[im.agent] = im.ord
+		if im.ord > r.actorSeq {
+			r.actorSeq = im.ord
+		}
+	}
+	if _, err := e.launch(r, imports); err != nil {
+		return AmendResult{}, err
+	}
+	return AmendResult{RunID: newID, SupersededRunID: req.RunID}, nil
+}
+
+// planImport 缓存导入规划(对位上游 imported-cache,图形态简化):按 agent
+// 车道取前驱「已完成前缀」(journal 行序,遇首个非完结行断),沿新图拓扑序
+// 游标匹配——输入内容哈希一致+车道模型一致(对位 persona 匹配)+依赖全已
+// 导入→导入;任一不满足→车道分歧,此后不再导入(分歧单调)。siteID 不参与
+// 匹配(内容寻址,步骤可改名)。
+func (e *Engine) planImport(spec Spec, order []string, flat []Step, prev *RunRecord, model string) map[string]*importEntry {
+	rows, err := e.jr.ReadActors(prev.ID)
+	if err != nil {
+		return nil
+	}
+	nodes, actors, _ := ReplayNodes(rows)
+	_ = nodes
+	// 车道已完成前缀(结算序;dispatch running 行是临时态跳过,failed 终态
+	// 断前缀——「已完结 ask 前缀」语义,running 行不构成历史断点)。
+	prefix := map[string][]*ActorRecord{}
+	broken := map[string]bool{}
+	for i := range rows {
+		rw := &rows[i]
+		if rw.Type != "node" {
+			continue
+		}
+		switch rw.Status {
+		case "completed":
+			if !broken[rw.ActorSite] {
+				prefix[rw.ActorSite] = append(prefix[rw.ActorSite], rw)
+			}
+		case "failed":
+			broken[rw.ActorSite] = true
+		}
+	}
+	stepBy := map[string]Step{}
+	for _, st := range flat {
+		stepBy[st.SiteID] = st
+	}
+	imports := map[string]*importEntry{}
+	cursor, diverged, laneOrd := map[string]int{}, map[string]bool{}, map[string]int{}
+	seq := 0
+	for _, site := range order {
+		st := stepBy[site]
+		g := st.Agent
+		if diverged[g] {
+			continue
+		}
+		hist := prefix[g]
+		c := cursor[g]
+		inputs := map[string]json.RawMessage{}
+		depsImported := true
+		for _, d := range st.Depends { // 依赖须全已导入(下游输入方可复现)
+			if im, done := imports[d]; done {
+				inputs[d] = im.result
+			} else {
+				depsImported = false
+				break
+			}
+		}
+		if !depsImported || c >= len(hist) {
+			diverged[g] = true
+			continue
+		}
+		h := hist[c]
+		hash := InputHash(map[string]any{
+			"instructions": st.Instructions, "args": spec.Args, "inputs": inputs,
+		})
+		actor := actors[g]
+		if h.InputHash == "" || h.InputHash != hash || actor == nil || actor.Model != model {
+			diverged[g] = true
+			continue
+		}
+		if _, seen := laneOrd[g]; !seen {
+			seq++
+			laneOrd[g] = seq
+		}
+		u := Usage{}
+		if h.Usage != nil {
+			u = *h.Usage
+		}
+		imports[site] = &importEntry{
+			agent: g, ord: laneOrd[g], result: h.Result, usage: u, hash: hash,
+		}
+		cursor[g] = c + 1
+	}
+	return imports
+}
+
 // Resume 断点恢复:重放 journal 重建节点态(已完成=缓存命中不重执行,输入
-// 内容哈希防御性校验;running/failed 残行=重派发——failed 重跑为本仓 M1 简
-// 化,上游复现 rejection,差异登记)→翻 running→续调度。孤儿(盘上非终态=
-// 死进程遗物)先收敛 stopped/interrupted 再走恢复(对位 reconcileOrphanRuns)。
+// 内容哈希防御性校验;running 残行=重派发;failed 残行=**复现 rejection**
+// [M2:节点直置 failed 不派发,run 以原错误类映射终态——M1 重跑简化废止,
+// 对位上游])→翻 running→续调度。孤儿(盘上非终态=死进程遗物)先收敛
+// stopped/interrupted 再走恢复(构造期收敛为主,此处防御;superseded 拒——
+// 活的是后继)。
 func (e *Engine) Resume(runID string) error {
 	e.mu.Lock()
 	lr, live := e.runs[runID]
@@ -508,7 +848,7 @@ func (e *Engine) Resume(runID string) error {
 			return err
 		}
 	}
-	if rec.Status != StatusStopped || !rec.StopReason.Resumable() {
+	if rec.Status != StatusStopped || !rec.StopReason.Resumable() || rec.SupersededBy != "" {
 		return ErrNotResumable
 	}
 	rows, err := e.jr.ReadActors(runID)
@@ -536,27 +876,39 @@ func (e *Engine) Resume(runID string) error {
 		return fmt.Errorf("workflow: 存档图非法:%w", verr)
 	}
 	r.order = order
+	var reproErr *NodeError // 首个 failed 残行(复现 rejection)
 	for _, st := range flat {
 		n := &nodeState{step: st, phase: phaseOf(rec.Graph, st.SiteID), status: nodeQueued}
-		if row, done := nodes[st.SiteID]; done && row.Status == "completed" {
-			// 缓存命中:恢复输出+哈希校验(不一致=图与历史分歧,拒重放)。
-			inputs := map[string]json.RawMessage{}
-			for _, d := range st.Depends {
-				dr, okd := nodes[d]
-				if !okd || dr.Status != "completed" {
-					return fmt.Errorf("workflow: 站点 %s 已完结但依赖 %s 无完结行(journal 分歧)", st.SiteID, d)
+		if row, done := nodes[st.SiteID]; done {
+			switch row.Status {
+			case "completed":
+				// 缓存命中:恢复输出+哈希校验(不一致=图与历史分歧,拒重放)。
+				inputs := map[string]json.RawMessage{}
+				for _, d := range st.Depends {
+					dr, okd := nodes[d]
+					if !okd || dr.Status != "completed" {
+						return fmt.Errorf("workflow: 站点 %s 已完结但依赖 %s 无完结行(journal 分歧)", st.SiteID, d)
+					}
+					inputs[d] = dr.Result
 				}
-				inputs[d] = dr.Result
-			}
-			if want := InputHash(map[string]any{
-				"instructions": st.Instructions, "args": rec.Args, "inputs": inputs,
-			}); row.InputHash != "" && want != row.InputHash {
-				return fmt.Errorf("workflow: 站点 %s 输入哈希不匹配(存档 %s vs 图 %s)——图与历史分歧,拒绝重放", st.SiteID, row.InputHash, want)
-			}
-			n.status = nodeCompleted
-			n.output = row.Result
-			if row.Usage != nil {
-				n.usage = *row.Usage
+				if want := InputHash(map[string]any{
+					"instructions": st.Instructions, "args": rec.Args, "inputs": inputs,
+				}); row.InputHash != "" && want != row.InputHash {
+					return fmt.Errorf("workflow: 站点 %s 输入哈希不匹配(存档 %s vs 图 %s)——图与历史分歧,拒绝重放", st.SiteID, row.InputHash, want)
+				}
+				n.status = nodeCompleted
+				n.output = row.Result
+				if row.Usage != nil {
+					n.usage = *row.Usage
+				}
+			case "failed":
+				// 复现 rejection(M2):不重派发,节点直置 failed;run 以原错误
+				// 类映射终态(journal 已有历史行,不重发 node-settled)。
+				n.status = nodeFailed
+				n.err = row.Error
+				if reproErr == nil {
+					reproErr = row.Error
+				}
 			}
 		}
 		r.nodes[st.SiteID] = n
@@ -598,6 +950,16 @@ func (e *Engine) Resume(runID string) error {
 	if err := e.jr.WriteRun(runID, &r.rec); err != nil {
 		unregister()
 		return err
+	}
+	if reproErr != nil { // failed 复现:原错误类映射终局(execOne 同映射;
+		// NodesUsed 首败已计,不重复)
+		plan := settlePlan{status: StatusErrored, reason: StopModel, failure: (*RunError)(reproErr)}
+		if reproErr.Kind == "provider" {
+			plan = settlePlan{status: StatusStopped, reason: StopProvider, failure: (*RunError)(reproErr)}
+		}
+		r.pendingSettle = &plan
+		e.finish(r, plan)
+		return nil
 	}
 	e.pump(r)
 	return nil
