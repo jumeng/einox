@@ -216,6 +216,7 @@ func TestStaticPage(t *testing.T) {
 func newE2EServer(t *testing.T, cfg Config) (http.Handler, *session.Session) {
 	t.Helper()
 	st := tstore.New(t.TempDir())
+	settled := make(chan struct{}, 32)
 	fm := llmtest.New(
 		llmtest.Turn{ToolCalls: []llmtest.ToolCallSpec{{ID: "t1", Name: "write_tool", Args: "{}"}}},
 		llmtest.Turn{Text: "完成"},
@@ -243,6 +244,14 @@ func newE2EServer(t *testing.T, cfg Config) (http.Handler, *session.Session) {
 		},
 		WorkspaceRoot: func(owner, sid string) string { return st.TmpDir() + "/ws/" + owner + "/" + sid },
 		Approval:      hitl.ApprovalConfig{WriteTools: map[string]bool{"write_tool": true}},
+		// 尾段信号：TurnEpilogue 在终态落盘与 wipeWorkspace 之后同步调用，每个
+		// 自然收束轮恰一次——收尾 join 的确定性锚点（见下方 Cleanup）。
+		TurnEpilogue: func(engine.TurnEndSummary) {
+			select {
+			case settled <- struct{}{}:
+			default:
+			}
+		},
 	})
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
@@ -253,18 +262,32 @@ func newE2EServer(t *testing.T, cfg Config) (http.Handler, *session.Session) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	// 收尾 join（Cleanup 后于 TempDir 清理注册——LIFO 先于它执行）：首轮标题
-	// 异步写在 run 收束后仍会落盘（settle 内注册 TitleFlight→genTitle→Persist），
-	// 测试不等它就返回会与 TempDir 清理竞争（-race 负载下偶现 ENOTEMPTY）。
-	// 静默判据同 engine 测试 waitBgQuiescent：队列空且执行体已摘（此后不再有
-	// 写者起跑），再 join 标题在途写（TitleFlight 在 settle 内才注册）。
+	// 收尾 join（Cleanup 后于 TempDir 清理注册——LIFO 先于它执行）：run 收束后
+	// 仍有写入落在状态可观测之后——finish 的终态落盘、wipeWorkspace、首轮标题
+	// 异步写（TitleFlight→genTitle→Persist）；测试不等它们就返回会与 TempDir
+	// 清理竞争（-race 负载下偶现 ENOTEMPTY）。在飞判定用状态+队列而非
+	// RunDone：前驱执行体退出时的 RunFinished 会摘走窗口期内新起轮的通道
+	// （引擎既有竞态，待裁决），在飞轮读到的也是 nil。
 	t.Cleanup(func() {
 		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) && !(s.QueueLen() == 0 && s.RunDone() == nil) {
+		for time.Now().Before(deadline) && (s.StateOf() == session.StateRunning || s.QueueLen() != 0) {
 			time.Sleep(10 * time.Millisecond)
 		}
-		if s.QueueLen() != 0 || s.RunDone() != nil {
-			t.Errorf("收尾未静默：队列 %d 条、执行体在飞=%v", s.QueueLen(), s.RunDone() != nil)
+		if s.StateOf() == session.StateRunning || s.QueueLen() != 0 {
+			t.Errorf("收尾未静默：状态=%s、队列 %d 条", s.StateOf(), s.QueueLen())
+		}
+		// 每个已记录的 session_end 等到对应的尾段信号（此后仅余标题在途写）。
+		ends := 0
+		for _, ev := range s.SnapshotEvents() {
+			if ev.Event == contract.EvSessionEnd {
+				ends++
+			}
+		}
+		for len(settled) < ends && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if len(settled) < ends {
+			t.Errorf("收尾尾段未落：session_end %d 个、尾段信号 %d 个", ends, len(settled))
 		}
 		if ch := s.TitleFlight(); ch != nil {
 			select {
