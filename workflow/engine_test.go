@@ -551,3 +551,65 @@ func TestDefaultConcurrencyBounds(t *testing.T) {
 		t.Fatalf("默认并发越界:%d", d)
 	}
 }
+
+// TestEmptyKindDefaultSurvivesReplay 空 Kind 的 ask 缺省须贯穿全路径:快照与
+// RunRecord.Graph 同首次派发一致,新引擎实例(进程重启模拟)Resume 后重派发亦同;
+// 显式 Kind 不被改写(回归:validateSpec 曾只缺省 range 副本——快照恒空、重放
+// 路径执行器收到空串)。
+func TestEmptyKindDefaultSurvivesReplay(t *testing.T) {
+	e1, fx1, jr := newTestEngine(t)
+	var got1 []string
+	fx1.behaviors["s1"] = func(ctx context.Context, req NodeRequest, _ Escalator) NodeOutcome {
+		got1 = append(got1, req.Kind) // 仅本执行 goroutine 写,run 结算后读
+		<-ctx.Done()                  // 挂到 cancel:run 落 stopped/user(可 resume)
+		return NodeOutcome{Output: json.RawMessage(`"aborted"`)}
+	}
+	spec := specSimple("kind", // s1 的 Kind 留空;s2 显式 report
+		Step{SiteID: "s1", Agent: "wa", Instructions: "空 kind"},
+		Step{SiteID: "s2", Agent: "wb", Kind: KindReport, Instructions: "显式 kind"},
+	)
+	id, err := e1.Submit(spec)
+	if err != nil {
+		t.Fatalf("建 run:%v", err)
+	}
+	s, ok := e1.GetTask(id)
+	if !ok || len(s.Nodes) != 2 {
+		t.Fatalf("快照:%+v", s)
+	}
+	if s.Nodes[0].Kind != KindAsk || s.Nodes[1].Kind != KindReport {
+		t.Fatalf("首次派发快照 kind=(%q,%q),想 (ask,report)", s.Nodes[0].Kind, s.Nodes[1].Kind)
+	}
+	if rec, ok := jr.ReadRun(id); !ok || rec.Graph.Phases[0].Steps[0].Kind != KindAsk {
+		t.Fatalf("run.json 图未归一:%+v", rec)
+	}
+	if !e1.Cancel(id, "user") {
+		t.Fatal("cancel 失败")
+	}
+	if s := waitSettled(t, e1, id); s.Status != StatusStopped || s.StopReason != StopUser {
+		t.Fatalf("暂停后终态=%s+%s", s.Status, s.StopReason)
+	}
+	if len(got1) != 1 || got1[0] != KindAsk {
+		t.Fatalf("首次派发执行器收到 %v,想 [ask]", got1)
+	}
+
+	// 同根新引擎=重启模拟:s1 重派发须仍收到 ask;s2 缓存命中不重执行。
+	e2, fx2, _ := newEngineOn(t, jr)
+	var got2 []string
+	fx2.behaviors["s1"] = func(_ context.Context, req NodeRequest, _ Escalator) NodeOutcome {
+		got2 = append(got2, req.Kind)
+		return NodeOutcome{Output: json.RawMessage(`"ok"`)}
+	}
+	if err := e2.Resume(id); err != nil {
+		t.Fatalf("恢复:%v", err)
+	}
+	s2 := waitSettled(t, e2, id)
+	if s2.Status != StatusCompleted {
+		t.Fatalf("恢复后终态=%s+%v", s2.Status, s2.Error)
+	}
+	if len(got2) != 1 || got2[0] != KindAsk {
+		t.Fatalf("重放派发执行器收到 %v,想 [ask]", got2)
+	}
+	if s2.Nodes[0].Kind != KindAsk || s2.Nodes[1].Kind != KindReport {
+		t.Fatalf("恢复后快照 kind=(%q,%q),想 (ask,report)", s2.Nodes[0].Kind, s2.Nodes[1].Kind)
+	}
+}

@@ -299,7 +299,9 @@ func (e *Engine) abandon(r *run, cause error) error {
 }
 
 // validateSpec 图校验:相位/名/站点界+依赖存在+拓扑序(环拒);返回拓扑序与
-// 展平步清单。
+// 展平步清单。空 Kind 就地缺省为 ask 并写回入参图(Steps 切片与调用方共享底层
+// 数组,调用方同名变量同步归一,幂等):RunRecord.Graph/快照与 Resume·Amend 重放
+// 须与首次派发同源——只缺省 range 副本会让重放路径执行器收到空串。
 func validateSpec(spec Spec) (order []string, flat []Step, err error) {
 	if len(spec.Graph.Phases) == 0 {
 		return nil, nil, fmt.Errorf("workflow: 图为空(至少一个相位)")
@@ -309,18 +311,19 @@ func validateSpec(spec Spec) (order []string, flat []Step, err error) {
 	}
 	seenPhase := map[string]bool{}
 	seenSite := map[string]bool{}
-	for _, p := range spec.Graph.Phases {
+	for pi, p := range spec.Graph.Phases {
 		if p.Name == "" || len(p.Name) > MaxPhaseNameLength || seenPhase[p.Name] {
 			return nil, nil, fmt.Errorf("workflow: 相位名非法或重复(%q)", p.Name)
 		}
 		seenPhase[p.Name] = true
-		for _, st := range p.Steps {
+		for si, st := range p.Steps {
 			if st.SiteID == "" || len(st.SiteID) > MaxSiteIDLength || seenSite[st.SiteID] {
 				return nil, nil, fmt.Errorf("workflow: 站点 id 非法或重复(%q)", st.SiteID)
 			}
 			seenSite[st.SiteID] = true
 			if st.Kind == "" {
 				st.Kind = KindAsk
+				spec.Graph.Phases[pi].Steps[si].Kind = KindAsk
 			}
 			flat = append(flat, st)
 		}
