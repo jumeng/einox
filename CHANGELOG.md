@@ -2,6 +2,42 @@
 
 einox 版本日志。v0.5.0 起发布时实时维护；更早四版于 2026-09-07 回溯补档——v0.2.0/v0.4.0 为 tag 注文原文搬运（零转述失真），v0.1.1/v0.3.0 为区间提交提炼（无版本说明原文，细节以 git log 区间为准）。
 
+## v0.9.0（2026-11-30）
+
+自 v0.8.0（2026-11-22）以来 3 个提交、8 文件 +3254。版本主线：**耐久工作流执行引擎（D8/A3③ 切线——einox-work D8 Workflow 的基座地基）**。纯 additive：新增独立顶层 `workflow` 包，`contract`/`engine` 零改动、零既有 API 改动——应用不 import 即不进构建；包内依赖仅 `internal/shortid`、`internal/strutil`，零 eino 类型。机制与执行面分离：基座只做 Run/Node/Journal/Event 状态机+并发调度+journal 断点重放，步骤执行器由应用经 `Executor` 回调注入——基座不解释脚本文本（`ScriptText` 逐字节存 run.json，仅为可见面与 resume 哈希前提）、不感知模型/工具实现；定义格式解析/模型面工具/v4 投影/门控/saved-workflows 全在应用（设计件 findings/2026-11-22-workflow-engine-design.md，本地留存不入分发）。
+
+### 新增：工作流引擎（workflow/——独立顶层包）
+
+- **契约类型（workflow.go）**：提交规格 `Spec`（`Graph.Phases[].Steps[]` 执行图；`ScriptText`/`Args`/`MaxConcurrency`[0=默认]/`SubagentModel`/`Cwd`/`ParentSession`/`ToolCallID`）与 `Step`（`SiteID` run 内稳定键、`Agent` 车道键、`Kind` 五值 `ask|world-read|world-run|report|artifact`、`Tools`、`Instructions`、`Depends` 前置站点——空=就绪）；界限 `MaxPhases=32`/`MaxPhaseNameLength=128`/`MaxSiteIDLength=128`。状态词表直接用上游逻辑词表（上游物理旧五值映射是 DB 遗产，不采）：生命周期 `LifecycleStatus` = `pending|running|completed|errored|stopped`（`Terminal()`），停止原因 `StopReason` = `user|model|provider|interrupted|superseded`（`Resumable()`=stopped 且未被 superseded；errored 不可恢复只能修订）。
+- **事件模型**：`Event{Sequence, RunID, Type, Payload, Time}`——`Sequence` run 内单调严格递增，与 append 同临界区分配；类型集十常量 `EvRunStarted`/`EvPhaseStarted`/`EvNodeQueued`/`EvNodeDispatched`/`EvNodeSettled`/`EvEscalationRaised`/`EvEscalationResolved`/`EvRunCapsChanged`/`EvPhaseCompleted`/`EvRunSettled`；载荷界常量 `MaxEventStringLength=2048`/`MaxInstructionsHead=240`/`MaxEventArrayItems=32`（指令头与升级提问超界截断；结果正文只进 actor 节点行，不进事件）。
+- **注入面**：`Executor.Execute(ctx, NodeRequest, Escalator) NodeOutcome`（执行至终态返回；ctx 取消=中止应尽快返回，阻塞中的提问经 Escalator 自动解除）；`NodeError.Kind` 决定 run 终态映射——`provider`→`stopped/provider` 可 resume，`model`→`errored`；`Escalator.Ask` 节点级问题升级回调；`Journal` 接口（read/write 八法，测试可替身）。
+- **引擎（engine.go）**：`Config{Journal, Executor, DefaultConcurrency}` → `NewEngine`（nil Journal/Executor=装配错误；构造期孤儿收敛）。公开面十法：`Submit`（校验=相位/名/站点界+依赖存在+拓扑排序环拒）/`Cancel`（initiator=user|model|superseded；未知或已终局返回 false）/`Amend`/`RetuneConcurrency`/`Resume`/`ResolveQuestion`/`GetTask`（活 run 内存投影、死 run 盘上重放投影）/`WaitForTask`/`ListEvents`（cursor=sequence 严格大于，limit/maxBytes 双界同施、第一条总带，越界空页）/`ListRuns`（cwd 字面等值+statuses 过滤+time_updated 降序，limit 钳制 [1,50]，多取一条判 `Truncated`）。拒绝词=导出哨兵错误 `ErrNotFound`/`ErrNotResumable`/`ErrAlreadyRunning`/`ErrSuperseded`/`ErrNotLive`/`ErrUnchanged`。
+- **调度与并发**：就绪=依赖全 completed+车道空闲；**actor 车道串行**（同 `Agent` 每车道单飞）+信号量并发闸（inflight<caps）；默认并发 `DefaultConcurrency()`=`max(4, min(16, GOMAXPROCS−2))`——起点语义非上限；失败即终局（在飞中止、不再派发）。
+- **Journal（journal.go）——基座首例 JSONL append**：`FileJournal` 文件实现，布局 `<root>/workflows/<runid>/{run.json, events.jsonl, actors/<n>.jsonl}`，对位上游 SQLite `dwf_*` 四表。append 协议：单 writer（引擎持 run 锁串行化）+单次 `O_APPEND` 写一行（含 `\n`）+`Sync`；读侧按 `'\n'` 界定、尾行无界定符=断电半写跳过；`run.json` 原子写（temp+rename）。写序纪律：先 events.jsonl 后 run.json——journal 是事实源，run.json 是可重算投影，崩溃夹缝由 Resume 重放校正。车道文件追加行末位胜（免原地 UPDATE）；`ReplayNodes` 重放为节点终态+actor 出生表。
+- **问题升级注册表（escalation.go）**：**注册表语义、非 CAS**（对位上游 workflow-escalation-registry——勿套会话级 `SetAskDecisionIf`）：qid 全局唯一 `dwfq-<runId 片段>-<seq>`，单次消费+退场记忆（≤256 插入序淘汰最老）；拒绝三态 `ErrUnknownQuestion`/`ErrAlreadyResolved`/`ErrRunNotInFlight`；节点取消/run 终局自动撤回；纯内存与进程同命（resume 后 actor 重新提问得新 qid）；快照 `PendingQuestions` 从内存投影、不从 journal 重放。
+- **内容哈希（hash.go）**：`InputHash(v)`=`fnv1a(canonicalJSON(v))`（对象键按 code point 排序、数字保形；刻意不用 crypto——仅作 resume 幂等与 amend 缓存导入的防御性一致性校验）。
+
+### 新增：修订/热调并发/恢复扩展/失败域（M2）
+
+- **`Amend(AmendRequest) AmendResult`——省略三态**：`Script` nil=沿用前驱图与脚本只改设置；`MaxConcurrency` nil=沿用前驱 caps（非 nil 须 ≥1）；`SubagentModel` nil=沿用、指向空串=解除。预检拒绝零副作用（`ErrNotFound`/`ErrSuperseded`——死世代成员应修订活后继）。主路径：铸新 id→前驱在飞则 `Cancel(superseded)` 并 await 结算→前驱落 `superseded_by`（终态不动）→缓存导入→起新 run（`run-started{resumedFrom, imported}`）。**就地 retune 特例**：只带 MaxConcurrency 且前驱在飞→直接 RetuneConcurrency，同 runId 不铸新。
+- **缓存导入**（对位上游 imported-cache，图形态简化）：按 agent 车道取前驱「已完成前缀」（journal 车道文件序，遇首个 failed 行断），沿新图拓扑序逐车道游标匹配——输入内容哈希一致（指令+新 args+依赖结果）且车道模型一致（模型变=车道全重跑）且依赖全已导入→导入（节点直置 completed，journal 节点行+`node-settled{cached:true}`）；任一不满足→该车道分歧，此后不再导入（分歧单调）。siteID 不参与匹配（内容寻址，步骤可改名）。
+- **lineage**：后继 `resumed_from`=前驱；`SpentTokens` 继承前代（对位 inheritedTokens）；`ActiveDurationMs` 各世累计；`NodesUsed` 只计新执行。
+- **`RetuneConcurrency(runID, n)`——三同步片单临界区**：换 caps+`run-caps-changed{maxConcurrency, previous}` 事件+写 run.json；抬高后临界区内 pump 立即放量；只收紧不动在飞（信号量语义自然收敛）。不铸后继、不 supersede、在飞提问不丢。
+- **`Resume` 扩展**：已完成节点缓存命中不重执行（输入哈希不匹配=图与历史分歧，拒重放）；running 残行重派发；**failed 残行=复现 rejection**（不重派发，run 以原错误类映射终局，不重发 node-settled）；`superseded_by` 非空一律 `ErrNotResumable`；恢复发 `run-started{resumed:true}`。
+- **失败域**：孤儿收敛升级为构造期（`NewEngine` 扫 journal，非终态 run.json→`stopped/interrupted` 落盘，对位上游 reconcileOrphanRuns「构造即收敛」；Resume 内惰性收敛保留为防御）；provider 细因 `RunError.Code` 透传（auth/quota/…由应用 executor 填）。
+
+### 边界与登记差异
+
+- **不在基座**：脚本文本解释、模型/工具实现、定义格式解析（应用一期 YAML）、模型面工具、v4 投影、门控、saved-workflows——全在应用。
+- **未建（登记）**：artifacts 字节面/workspace 读面（布局预留 `artifacts/`）；自适应并发控制器与进程级治理器共享桶（一期静态信号量）；**quota 自续**——上游机制依赖服务端 resetAt，个人产品直连多 provider 无统一重置时刻源，恢复路径=`stopped/provider` 可 resume；`Phase.Alongside` 可并行标记字段透传、引擎不强制（并发由依赖空集+信号量自然涌现）。
+- **对位上游的差异**：`missing_boundaries` 拒绝词不适用（图形态相位必填）；匿名 actor 不适用（`Step.Agent` 必填）；上游 replayProgressForSession（冷回放合成 settle）属应用读面；单步单线 workflow=GoalDriver 特例，不走本包（goal-loop 不重复建）；同进程多引擎共享 journal 不支持。
+
+### 验证
+
+- `workflow` 包 24 测试 `-race -count=3` 全绿——垂直切片 `TestVerticalSliceA3`：建 run→两步并发→暂停→恢复（缓存命中不重执行）→journal 重放一致性；amend 缓存命中/分歧单调/模型变全重跑/lineage 累计/前驱在飞 await/就地 retune/retune 三同步片+与在飞竞态/构造期孤儿收敛。
+- 全仓 `go build ./... && go vet ./...` 绿；gofmt 干净（24751a3 对齐本批四文件）。
+- 全仓 `go test -race ./...`：本批未触及的 `engine`/`ui` 各有一枚既有负载敏感 flake（`TestGoalAutoContinueChain` 静默窗基线取在 complete 落点，而同轮工具回喂后仍有一次模型调用；`TestRunClearsStaleTurnActor` 末轮未等收束即返回，TempDir 清理与落盘竞争——隔离 `-count=30` 各 2 红，v0.8.0 即在），其余包绿。
+
 ## v0.8.0（2026-11-22）
 
 自 v0.7.0 以来 2 个提交。版本主线：**模型调用记录缝（批 B——einox-work D16 留存/D6 轨迹/D7 网络记录/D5 缓存明细的基座地基）**。纯 additive：`Options.ModelRecorder` 可选装配缝 + `llm` 记录包装器 + `UsageOut` 增补字段，nil/缺省 = 零行为变化、零既有 API 改动（设计件 findings/2026-11-22-model-io-recorder-design.md）。
