@@ -25,7 +25,7 @@ einox 是通用 agent 基座库——三层栈 eino（LLM 框架）→ einox（a
 
 - 构建：`go build ./...`
 - 交叉编译（改动平台分支文件 `_linux/_windows/_darwin` 或构建标签时必跑；CI 有同款矩阵门）：`GOOS=windows go build ./... && GOOS=linux go build ./...`——注意编译门只证可构建，平台分支的语义同步靠评审核对共享逻辑的各平台变体
-- 测试：`go test ./...`（提交前应全绿；沙箱相关包按平台构建标签分流，非目标平台自动跳过）；CI 对 engine/session/channels/ui 跑 `-race`——并发改动本地也应过 `go test -race ./engine/ ./session/`
+- 测试：`go test ./...`（提交前应全绿；沙箱相关包按平台构建标签分流，非目标平台自动跳过）；CI 对 engine/session/channels/ui/workflow 跑 `-race`——并发改动本地也应过 `go test -race ./engine/ ./session/ ./workflow/`
 - 引擎与工具循环的测试使用 `llmtest` 假模型，不依赖真实模型端点
 
 ## 架构约定

@@ -41,6 +41,7 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./...
-      # -race 门：并发热点包（渠道泵/会话/引擎/控制面）——channel.go 泵竞态
-      # （审查 P1-1）与 scriptedModel 夹具竞态均曾被无 -race 的 test 门漏放。
-      - run: go test -race -count=1 ./engine/ ./session/ ./channels/... ./ui/
+      # -race 门：并发热点包（渠道泵/会话/引擎/控制面/工作流）——channel.go 泵竞态
+      # （审查 P1-1）与 scriptedModel 夹具竞态均曾被无 -race 的 test 门漏放；
+      # workflow 为并发调度重包（run 锁/信号量/retune 单临界区），D8 段七补入。
+      - run: go test -race -count=1 ./engine/ ./session/ ./channels/... ./ui/ ./workflow/
