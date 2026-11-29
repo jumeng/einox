@@ -253,6 +253,27 @@ func newE2EServer(t *testing.T, cfg Config) (http.Handler, *session.Session) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	// 收尾 join（Cleanup 后于 TempDir 清理注册——LIFO 先于它执行）：首轮标题
+	// 异步写在 run 收束后仍会落盘（settle 内注册 TitleFlight→genTitle→Persist），
+	// 测试不等它就返回会与 TempDir 清理竞争（-race 负载下偶现 ENOTEMPTY）。
+	// 静默判据同 engine 测试 waitBgQuiescent：队列空且执行体已摘（此后不再有
+	// 写者起跑），再 join 标题在途写（TitleFlight 在 settle 内才注册）。
+	t.Cleanup(func() {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) && !(s.QueueLen() == 0 && s.RunDone() == nil) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if s.QueueLen() != 0 || s.RunDone() != nil {
+			t.Errorf("收尾未静默：队列 %d 条、执行体在飞=%v", s.QueueLen(), s.RunDone() != nil)
+		}
+		if ch := s.TitleFlight(); ch != nil {
+			select {
+			case <-ch:
+			case <-time.After(5 * time.Second):
+				t.Error("标题在途写未收尾（TitleFlight 超时）")
+			}
+		}
+	})
 	return h, s
 }
 

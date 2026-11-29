@@ -464,12 +464,21 @@ func TestGoalAutoContinueChain(t *testing.T) {
 	if !found {
 		t.Fatal("goal 轮文案应注入自续轮输入")
 	}
-	// complete 终态静默窗：不再有新 goal 轮
-	n := goalRoundInputsOf(f)
-	time.Sleep(300 * time.Millisecond)
-	if goalRoundInputsOf(f) != n {
-		t.Fatalf("complete 后链应停（%d → %d）", n, goalRoundInputsOf(f))
+	// complete 所在轮自然收束后再取静默窗基线：轮内工具回喂后还有一次模型
+	// 调用，仅凭 Phase==complete 取基线会把它误计成「新 goal 轮」（-race 负载下
+	// 偶现 1→2）。
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s.StateOf() == session.StateEnded {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	if s.StateOf() != session.StateEnded {
+		t.Fatalf("complete 轮未收束（状态=%s）", s.StateOf())
+	}
+	// complete 终态静默窗：不再有新 goal 轮
+	waitGoalStable(t, f, goalRoundInputsOf(f))
 }
 
 // TestGoalRoundLimit 预算耗尽：单轮预算目标 goal 轮纯文本收束 → 第二次驱动
