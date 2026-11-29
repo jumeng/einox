@@ -87,9 +87,9 @@ type Graph struct {
 // Phase 相位(对齐上游 phase() 标记语义:≤32、名 ≤128;Alongside=可并行标记,
 // 引擎 M1 不强制——并发由依赖空集+信号量自然涌现,字段透传保留语义面)。
 type Phase struct {
-	Name      string `json:"name"`
+	Name      string   `json:"name"`
 	Alongside []string `json:"alongside,omitempty"`
-	Steps     []Step `json:"steps"`
+	Steps     []Step   `json:"steps"`
 }
 
 // Step 单步。SiteID=run 内稳定键(应用分配);Agent=actor 车道键(同车道串行,
@@ -115,24 +115,24 @@ const (
 // 事件类型集(对位上游引擎事件;escalation 两类 journal 记历史、活事实在内存
 // 注册表——「现在还欠谁答案」不从 journal 重放,同上游)。
 const (
-	EvRunStarted        = "run-started"        // {name,maxConcurrency,defaultConcurrency,phaseNames,resumed?}
-	EvPhaseStarted      = "phase-started"      // {phase}
-	EvNodeQueued        = "node-queued"        // {siteId,ordinal,actor,instructionsHead}
-	EvNodeDispatched    = "node-dispatched"    // {siteId,ordinal,actor}
-	EvNodeSettled       = "node-settled"       // {siteId,ordinal,status,cached?,usage?}
-	EvEscalationRaised  = "escalation-raised"  // {qid,actor,actorName?,question,context?}
+	EvRunStarted         = "run-started"         // {name,maxConcurrency,defaultConcurrency,phaseNames,resumed?}
+	EvPhaseStarted       = "phase-started"       // {phase}
+	EvNodeQueued         = "node-queued"         // {siteId,ordinal,actor,instructionsHead}
+	EvNodeDispatched     = "node-dispatched"     // {siteId,ordinal,actor}
+	EvNodeSettled        = "node-settled"        // {siteId,ordinal,status,cached?,usage?}
+	EvEscalationRaised   = "escalation-raised"   // {qid,actor,actorName?,question,context?}
 	EvEscalationResolved = "escalation-resolved" // {qid}
-	EvRunCapsChanged    = "run-caps-changed"   // {maxConcurrency,previous}(M2 retune)
-	EvPhaseCompleted    = "phase-completed"    // {phase}
-	EvRunSettled        = "run-settled"        // {status,stopReason?,error?,nodesUsed,spentTokens}
+	EvRunCapsChanged     = "run-caps-changed"    // {maxConcurrency,previous}(M2 retune)
+	EvPhaseCompleted     = "phase-completed"     // {phase}
+	EvRunSettled         = "run-settled"         // {status,stopReason?,error?,nodesUsed,spentTokens}
 )
 
 // 事件载荷界(对位上游 DYNAMIC_WORKFLOW_RUN_EVENT_PAYLOAD_LIMITS):超界截断;
 // 结果正文只进 actor 节点行,不进事件。
 const (
-	MaxEventStringLength    = 2048
-	MaxInstructionsHead     = 240
-	MaxEventArrayItems      = 32
+	MaxEventStringLength = 2048
+	MaxInstructionsHead  = 240
+	MaxEventArrayItems   = 32
 )
 
 // Event journal 事件(events.jsonl 一行一 JSON;Sequence run 内单调严格递增,
@@ -147,8 +147,8 @@ type Event struct {
 
 // RunError run/节点失败(对位上游 failure_json/ProviderStopDetails 的收敛面)。
 type RunError struct {
-	Kind    string `json:"kind"`             // model|provider|interrupted
-	Code    string `json:"code,omitempty"`   // provider 细因(auth/quota/…;M1 透传)
+	Kind    string `json:"kind"`           // model|provider|interrupted
+	Code    string `json:"code,omitempty"` // provider 细因(auth/quota/…;M1 透传)
 	Message string `json:"message"`
 }
 
@@ -180,7 +180,7 @@ type RunRecord struct {
 	SubagentModel      string          `json:"subagent_model,omitempty"`
 	Args               map[string]any  `json:"args,omitempty"`
 	ToolCallID         string          `json:"tool_call_id,omitempty"`
-	ResumedFrom        string          `json:"resumed_from,omitempty"`   // M2 amend lineage
+	ResumedFrom        string          `json:"resumed_from,omitempty"`  // M2 amend lineage
 	SupersededBy       string          `json:"superseded_by,omitempty"` // M2
 	CapsMaxConcurrency int             `json:"caps_max_concurrency"`
 	SpentTokens        int64           `json:"spent_tokens"`
@@ -197,23 +197,23 @@ type RunRecord struct {
 // ActorRecord actor 车道文件一行(actors/<n>.jsonl):type=actor 出生行(对位
 // dwf_actor)或 type=node 节点行(对位 dwf_node;追加末位胜,免原地 UPDATE)。
 type ActorRecord struct {
-	Type       string          `json:"type"` // actor|node
-	SiteID     string          `json:"siteId"`
-	Ordinal    int             `json:"ordinal"`
-	Name       string          `json:"name,omitempty"`        // actor 名(agent 车道键)
-	Persona    string          `json:"persona,omitempty"`
-	Model      string          `json:"resolvedModel,omitempty"`
-	SessionID  string          `json:"sessionId,omitempty"`   // actor 会话(应用侧选型①落点)
-	NodeKind   string          `json:"nodeKind,omitempty"`
-	ActorSite  string          `json:"actorSite,omitempty"`   // node 行归属 actor
-	ActorOrd   int             `json:"actorOrdinal,omitempty"`
-	Status     string          `json:"status,omitempty"`      // node 行:running|completed|failed
-	InputHash  string          `json:"input_hash,omitempty"`  // dispatch 时输入内容哈希(幂等校验)
-	InputJSON  json.RawMessage `json:"input_json,omitempty"`
-	Result     json.RawMessage `json:"result_json,omitempty"`
-	Error      *NodeError      `json:"error,omitempty"`
-	Usage      *Usage          `json:"usage,omitempty"`
-	Time       time.Time       `json:"time"`
+	Type      string          `json:"type"` // actor|node
+	SiteID    string          `json:"siteId"`
+	Ordinal   int             `json:"ordinal"`
+	Name      string          `json:"name,omitempty"` // actor 名(agent 车道键)
+	Persona   string          `json:"persona,omitempty"`
+	Model     string          `json:"resolvedModel,omitempty"`
+	SessionID string          `json:"sessionId,omitempty"` // actor 会话(应用侧选型①落点)
+	NodeKind  string          `json:"nodeKind,omitempty"`
+	ActorSite string          `json:"actorSite,omitempty"` // node 行归属 actor
+	ActorOrd  int             `json:"actorOrdinal,omitempty"`
+	Status    string          `json:"status,omitempty"`     // node 行:running|completed|failed
+	InputHash string          `json:"input_hash,omitempty"` // dispatch 时输入内容哈希(幂等校验)
+	InputJSON json.RawMessage `json:"input_json,omitempty"`
+	Result    json.RawMessage `json:"result_json,omitempty"`
+	Error     *NodeError      `json:"error,omitempty"`
+	Usage     *Usage          `json:"usage,omitempty"`
+	Time      time.Time       `json:"time"`
 }
 
 // NodeView/PhaseProgress/PendingQuestion/Snapshot——GetTask 投影面(对位上游
@@ -225,12 +225,12 @@ type PhaseProgress struct {
 }
 
 type NodeView struct {
-	SiteID    string `json:"siteId"`
-	Ordinal   int    `json:"ordinal"`
-	Phase     string `json:"phase"`
-	Agent     string `json:"agent"`
-	Kind      string `json:"kind"`
-	Status    string `json:"status"` // queued|dispatched|completed|failed
+	SiteID  string `json:"siteId"`
+	Ordinal int    `json:"ordinal"`
+	Phase   string `json:"phase"`
+	Agent   string `json:"agent"`
+	Kind    string `json:"kind"`
+	Status  string `json:"status"` // queued|dispatched|completed|failed
 }
 
 type PendingQuestion struct {
@@ -286,9 +286,9 @@ type EventPage struct {
 // SubagentModel nil=沿用、指向空串=解除。Script==nil 且仅 MaxConcurrency 且
 // 前驱在飞→就地 retune 不铸新 run(上游同款特例)。
 type AmendRequest struct {
-	RunID          string `json:"runId"`
-	Script         *Spec  `json:"script,omitempty"`
-	MaxConcurrency *int   `json:"maxConcurrency,omitempty"`
+	RunID          string  `json:"runId"`
+	Script         *Spec   `json:"script,omitempty"`
+	MaxConcurrency *int    `json:"maxConcurrency,omitempty"`
 	SubagentModel  *string `json:"subagentModel,omitempty"`
 }
 

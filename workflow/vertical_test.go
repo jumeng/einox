@@ -41,7 +41,7 @@ func TestVerticalSliceA3(t *testing.T) {
 	// ① 建 run:A 先行,B/C 依赖 A 后并发,D 汇聚。
 	spec := Spec{
 		Name: "垂直切片", ScriptText: "phases:\n  - name: p1\n    steps: [a, b, c, d]\n",
-		Cwd:  "/ws/vertical", MaxConcurrency: 4,
+		Cwd: "/ws/vertical", MaxConcurrency: 4,
 		Graph: Graph{Phases: []Phase{{
 			Name: "p1",
 			Steps: []Step{

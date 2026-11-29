@@ -45,8 +45,8 @@ type NodeOutcome struct {
 
 // 引擎级错误(对位上游 resume/resolve/amend/retune 拒绝词)。
 var (
-	ErrNotFound      = errors.New("workflow: run 不存在")
-	ErrNotResumable  = errors.New("workflow: run 不可恢复(errored 只能修订;superseded 活的是后继)")
+	ErrNotFound       = errors.New("workflow: run 不存在")
+	ErrNotResumable   = errors.New("workflow: run 不可恢复(errored 只能修订;superseded 活的是后继)")
 	ErrAlreadyRunning = errors.New("workflow: run 已在飞(本进程)")
 	// ErrSuperseded amend 预检拒:前驱已被后继取代(死世代成员,修订活后继)。
 	ErrSuperseded = errors.New("workflow: 前驱已被后继取代")
@@ -132,10 +132,10 @@ func (e *Engine) reconcileOrphans() error {
 
 // 节点内存态。
 const (
-	nodeQueued    = "queued"
+	nodeQueued     = "queued"
 	nodeDispatched = "dispatched"
-	nodeCompleted = "completed"
-	nodeFailed    = "failed"
+	nodeCompleted  = "completed"
+	nodeFailed     = "failed"
 )
 
 type nodeState struct {
@@ -156,29 +156,29 @@ type settlePlan struct {
 }
 
 type run struct {
-	id    string
-	frag  string // qid 片段(runID 去 wf 前缀)
-	rec   RunRecord
-	mu    sync.Mutex
-	nodes map[string]*nodeState
-	order []string // 拓扑序 siteID
-	phases []Phase
+	id           string
+	frag         string // qid 片段(runID 去 wf 前缀)
+	rec          RunRecord
+	mu           sync.Mutex
+	nodes        map[string]*nodeState
+	order        []string // 拓扑序 siteID
+	phases       []Phase
 	phaseStarted map[string]bool
 
-	actorSeq int
-	actorOrd map[string]int // agent 车道 → 出生序
+	actorSeq  int
+	actorOrd  map[string]int // agent 车道 → 出生序
 	actorBusy map[string]bool
 
-	caps    int
+	caps     int
 	inflight int
-	lastSeq int64
+	lastSeq  int64
 
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	settled      bool
+	settled       bool
 	pendingSettle *settlePlan
-	doneCh       chan struct{}
+	doneCh        chan struct{}
 
 	activeStart time.Time
 	activeAcc   time.Duration
@@ -868,7 +868,7 @@ func (e *Engine) Resume(runID string) error {
 		actorBusy: map[string]bool{}, caps: rec.CapsMaxConcurrency,
 		doneCh: make(chan struct{}), activeStart: now, lastSeq: lastSeq,
 		activeAcc: time.Duration(rec.ActiveDurationMs) * time.Millisecond,
-		usage: RunUsage{SpentTokens: rec.SpentTokens, NodesUsed: rec.NodesUsed},
+		usage:     RunUsage{SpentTokens: rec.SpentTokens, NodesUsed: rec.NodesUsed},
 	}
 	flat := flatten(rec.Graph)
 	order, _, verr := validateSpec(Spec{Graph: rec.Graph})
@@ -1082,7 +1082,7 @@ func (e *Engine) snapshotLocked(r *run, live bool) *Snapshot {
 		RunID: r.id, Status: r.rec.Status, StopReason: r.rec.StopReason,
 		Name: r.rec.Name, Usage: r.usage,
 		PendingQuestions: e.esc.pendingOf(r.id),
-		ResumedFrom: r.rec.ResumedFrom, SupersededBy: r.rec.SupersededBy,
+		ResumedFrom:      r.rec.ResumedFrom, SupersededBy: r.rec.SupersededBy,
 		LastEventSequence: r.lastSeq, LiveInThisProcess: live && !r.settled,
 		Error: r.rec.Failure,
 	}
@@ -1134,7 +1134,7 @@ func anyDispatched(r *run, p Phase) bool {
 func snapshotFromRecord(rec *RunRecord, nodes map[string]*ActorRecord, lastSeq int64) *Snapshot {
 	snap := &Snapshot{
 		RunID: rec.ID, Status: rec.Status, StopReason: rec.StopReason, Name: rec.Name,
-		Usage: RunUsage{SpentTokens: rec.SpentTokens, NodesUsed: rec.NodesUsed},
+		Usage:       RunUsage{SpentTokens: rec.SpentTokens, NodesUsed: rec.NodesUsed},
 		ResumedFrom: rec.ResumedFrom, SupersededBy: rec.SupersededBy,
 		ActiveDurationMs: rec.ActiveDurationMs, LastEventSequence: lastSeq,
 		LiveInThisProcess: false, Error: rec.Failure,

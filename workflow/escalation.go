@@ -51,8 +51,8 @@ func (r *registry) park(runID, runFrag, actor, actorName, question, contextJSON 
 	defer r.mu.Unlock()
 	r.seq++
 	a := &parkedAsk{
-		qid:       fmt.Sprintf("dwfq-%s-%d", runFrag, r.seq),
-		runID:     runID, actor: actor, actorName: actorName,
+		qid:   fmt.Sprintf("dwfq-%s-%d", runFrag, r.seq),
+		runID: runID, actor: actor, actorName: actorName,
 		question: question, context: contextJSON, askedAt: time.Now().UTC(),
 		ch: make(chan string, 1),
 	}
