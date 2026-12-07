@@ -2,6 +2,43 @@
 
 einox 版本日志。v0.5.0 起发布时实时维护；更早四版于 2026-09-07 回溯补档——v0.2.0/v0.4.0 为 tag 注文原文搬运（零转述失真），v0.1.1/v0.3.0 为区间提交提炼（无版本说明原文，细节以 git log 区间为准）。
 
+## v0.10.0（2026-12-07）
+
+自 v0.9.1（2026-12-07）以来 3 个提交（含 CHANGELOG 一笔）、15 文件 +4069/−23。版本主线：**MCP 多 server 装配面（`einoext.NewMCPFaces`——einox-work D14 基座缝）与生命周期钩子缝（`engine.Options.LifecycleHooks`——einox-work D10 基座缝）**。纯 additive、nil/零值即零行为变化：legacy `NewExtTools*` 路径（单 server、`mcp_<tool>` 命名、包级缓存）行为与命名零变化（仅补 nil-face 守卫）；`Options.LifecycleHooks` 为 nil 时引擎行为与 v0.9.1 一致；`contract`/`workflow` 零改动。机制与内容分离：连接/缓存/状态机/生命周期触点/续行决策在基座，配置落盘、信任判定、执行器、审批口径、UI 投影全在应用（设计件 `findings/2026-12-07-mcp-faces-design.md`、`findings/2026-12-07-lifecycle-hooks-design.md`，仓规不入分发）。
+
+### 新增：MCP 多 server 装配面（einoext/mcpfaces.go）
+
+- **`NewMCPFaces(ctx, specs []MCPSpec, cfg ExtConfig) (*MCPFaces, error)`**：实例化、不走包级全局缓存。构造即完成首轮连接（同步：各 server 并发拨号、各自超时，等全部落定或 ctx 到期）；error 只留构造级失败（空名/重名——Status 以名为键，重名无法表达，整批拒绝零副作用），逐 server 的连接失败进 Status、单个失败不拖累其余。`cfg` 为与 `NewExtToolsWith` 同一的配置入口，本面不触发任何本地执行（`OperatorSandbox`/`OperatorProvider` 不参与）。
+- **`(*MCPFaces)` 四法**：`Tools()`（模型可见工具快照，按 specs 顺序拼接各 connected server；跨 server 撞名后写覆盖、位置随首现——对位上游 `ToolRegistryImpl.register` 的 Map 语义；Close 后恒空）/`Status()`（键=`MCPSpec.Name`）/`Reload(ctx, specs)`（差量重装，对位上游 `connectConfiguredServers`：配置未变的保留连接、变了的断开重连、不在新批里的断开移除；Close 之后返回 `ErrMCPFacesClosed`）/`Close()`（关闭全部连接并回收 stdio 子进程，并发、幂等）。
+- **`MCPSpec` 扩展九字段**：`Name`（Status 键、工具名组分；MCPFaces 必填）/`Args`（MCPFaces 里 `Cmd` 只当可执行文件——原样，含空格的路径可用，带参走 `Args`；legacy 仍按空白切分 `Cmd`）/`Env`（追加在 `os.Environ()` 之后、同键覆盖）/`Dir`/`Headers`/`Transport`（`MCPTransportStdio|SSE|HTTP`；空=推断：`Cmd`≠""→stdio，否则→sse）/`TimeoutMs`（连接握手/工具列举/工具调用统一超时，≤0=30s）/`Disabled`/`Trusted`。原 `URL`/`Cmd` 两字段用法不变。**`Trusted` 零值 fail-closed**：不受信任约束的来源（如用户级配置）由装配方显式置 true，信任判定每次 `Reload` 重判（不缓存）。
+- **工具面自建 `contract.Tool`**（`mcpFaceTool`，不经 eino-ext `GetTools`——其丢弃 `_meta`、无改名口、`isError` 返回 Go error）：工具名 `mcp__<server>__<tool>`（对位上游双下划线；sanitize=非 `[a-zA-Z0-9_-]` 换 `_`、连续 `_` 折叠）；成功输出=上游 `McpToolOutput` 形状（模型与 UI 同一份投影，image/audio 块换占位文本块），工具报错（`isError`）/超时/传输失败=基座失败信封（`ok:false`），不返回 Go error；工具结果上限 50_000 字节（上游 `maxModelBytes`）；`_meta.ui.visibility` 不含 `model` 的工具不进契约；`_meta.timeoutMs` 覆盖单工具超时（钳制 1s~30min）。
+- **状态与失败类别**：状态六值 `MCPStatusConnecting|Connected|Disabled|Disconnected|Failed|Untrusted`；失败类别七值 `MCPFailureConfigInvalid|ProcessStartFailed|NetworkUnreachable|ConnectionTimeout|ProtocolNegotiationFailed|ToolListFailed|UnexpectedDisconnect`（基座可判定的子集，字面量对位上游 `MCP_SERVER_FAILURE_KINDS`；其余归应用映射）。`tools/list_changed` 通知后后台重拉工具表；stdio 子进程 stderr 尾部留存 2 KiB 作连接失败诊断；库内 logger 一律静音（HTTP 监听重连每秒一条 slog，不外溢到应用 stderr——失败统一经 Status 面可见）。
+
+### 新增：生命周期钩子缝（engine/lifecycle.go——`Options.LifecycleHooks *LifecycleHooksConfig`）
+
+- **四触点**：`OnSessionStart`（本会话对象的首个 Run 报 startup/resume、每次压缩后报 compact——摘要成功与清窗兜底都触发；不可阻断；返回 `Context` **原样**作为一条 user 消息入会话历史，不 Record 事件，与可见范围内最近一份逐字相同则不重复追加）/`OnUserPromptSubmit`（模型调用前；仅人类输入轮触发，系统注入轮——goal/notify/钩子续行——不触发；`Prevent`=本轮**不发起模型请求**、以 `Reason` 作为本轮回复直接收束；`AdditionalContext` 追加在本轮用户消息之后入史）/`OnPermissionRequest`（审批卡发出前的纯观察点：不可否决、不可改卡、不可应答——ask/plan 挂起不触发）/`OnTurnEnd`（**每个执行体收尾都触发**，`Reason` 四因 natural|interrupted|stopped|error——挂起、会话删除、挂起超时不触发；仅 natural 时 `Continue` 生效：`Context` 非空且本人类轮续行未达 `MaxStopContinuations`=3 即注入续行轮）。
+- **续行决策**：续行轮排队 `Kind="hook"`（与 notify/goal 同通道，`notify_queued`/`notify_injected` 载荷可辨），**先于 goal 自动续行**；续行轮=系统注入非人类轮（不获 direct-human 权威）；人类输入到达本轮输入时清零续行计数；达上限后不再注入、会话正常收束。
+- **阻断轮**：`OnUserPromptSubmit` 阻断的轮连标题生成都不做（标题是一次模型调用——「零模型请求」的承诺）；阻断理由走 `text_delta`，历史=用户消息+user 角色系统注记（不消费首轮标记）。
+- **取消与兜底**：四回调里三个执行型触点收 `ctx`（运行取消面：回调期间用户停止即取消、返回值作废；`OnPermissionRequest` 纯观察不收）；panic 兜底——`OnUserPromptSubmit` panic 按 fail-closed 阻断，其余记日志无效果，不向调用方传错误。
+- **`session` 新增只读辅助**：`HookSessionStartFired`/`MarkHookSessionStartFired`（引擎在触发回调**之前**置位——回调 panic 也算已触发，坏钩子不至于每轮重跑）、`HookContinuations`/`SpendHookContinuation`/`ResetHookContinuations`。两项都是进程内轮次事实、不落盘——跨进程重启零值回退（`turnFirst`/`notifySpent` 同款降级：重开/Reattach 得到新对象即重新计，SessionStart 报 resume）。
+- **不扩 `TurnEpilogue` 的触发集**：它只在自然收束触发，是既有消费者的契约；Stop 语义另起 `OnTurnEnd`。装配文档 `docs/04-assembly.md` 的 Options 表补 `LifecycleHooks` 一行。
+
+### 修复
+
+- **legacy `NewExtTools*` 的 nil-face 守卫**（extwire.go）：拨号失败的 nil face 入包级缓存后，`MCPCacheStatus`/`MCPSection` 对它 nil 解引用；**另坐实未配置 MCP 时 `NewExtTools` 本身必 panic**（既有潜在缺陷，全仓零调用故未暴露）。现 nil face 一律按「无 MCP」处理，缓存空面防反复重拨的语义不变。
+- **A11 既有测试的收尾竞态**：`TestExecutorIdentityFlushQueueDuringSuccessor` 在 `-count` 加压下偶现 TempDir 清理撞在途落盘——断言未动，夹具补「放行 + 等执行体真收口」。
+
+### 边界与登记差异
+
+- **MCP**：新面不挂资源/prompts 工具（legacy 单 server 面的 `list_mcp_resources` 等三件原样）；不做 server instructions 聚合进系统提示（上游同律）；`connection_failed` 兜底与官方源/OAuth/UI 兜底等失败类别不在基座（基座流程不可达）；`contract.Schema` 为最小子集投影，MCP 工具的富 schema（anyOf/oneOf/$ref…）会被裁——补透传字段属新缝，只提案未自行开。
+- **生命周期**：`OnSessionStart` 的 source 只有 startup/resume/compact（基座无 fork/clear 标记）；上下文入史形态=历史里的普通 user 消息+`Extra` 标记（recall 等历史投影会看到）；`OnTurnEnd` 在 settleTurn 尾部、终态可观测**之后**同步执行（会话先显示 ended，续行是新一轮而非同轮继续——窗口安全由 v0.9.1 的按身份收尾保证，这是 A11 为本缝前置的原因）；四因都触发（上游 Stop 仅自然收束）；`ToolCalls`/`Response` 只计本次执行体（挂起多次续流的轮只计末段）；运行中 steering 输入不触发 `OnUserPromptSubmit`；配置错误轮照常触发 `OnSessionStart`；工具边界的 Pre/Post 订阅钩子（`Options.Hooks`）包在审批面之外——审批续流重入工具节点时会再触发一次（上游只在弹卡前跑一次），基座缝的既有形态。
+
+### 验证
+
+- MCP 面：`einoext/mcpfaces_test.go` 18 件——多 server 并发连接、单 server 失败不拖累其余、命名 sanitize 逐例对照上游、`Status` 六值、`Close` 回收 stdio 子进程、`Reload` 差量（保留/重连/断开）、legacy 路径 golden（工具名与集合不变）、nil-face 守卫、`_meta.timeoutMs`/visibility/结果预算。
+- 生命周期缝：`engine/lifecycle_test.go` 21 件（15 个子例）——每触点正反例、nil 零变化、续行上限、**A11 三件在 Stop 续行轮上的镜像**。
+- 全量门 `go build ./... && go vet ./... && go test -race -count=1 ./...` 三跑全绿；linux/windows 交叉编译过；gofmt 干净。
+
 ## v0.9.1（2026-12-07）
 
 自 v0.9.0（2026-11-30）以来 1 个提交、7 文件 +336/−10。版本主线：**引擎执行体收尾按身份（A11——einox-work D8 段七翻出、批 C 段零落地）**。修复版，零 API 破坏：新增 `session.RunHandle`/`RegisterRun`/`EndRun`，`RunFinished` 保留原行为并标 `Deprecated`；`contract`/`workflow` 零改动——消费者零改动升级。
