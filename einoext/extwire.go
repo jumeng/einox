@@ -165,11 +165,37 @@ func (t *mcpPrefixedTool) Info(ctx context.Context) (*schema.ToolInfo, error) {
 	return &cp, nil
 }
 
-// MCPSpec MCP 接入来源（url = SSE 端点 / cmd = stdio 子进程，二选一）——
-// 装配层从应用配置或 env 解出（config 优先，env 后备）。
+// MCPSpec MCP 接入来源。legacy 路径（NewExtTools*）只认前两个字段：url = SSE
+// 端点 / cmd = stdio 命令行（按空白切参），二选一——装配层从应用配置或 env
+// 解出（config 优先，env 后备）。其余字段为 MCPFaces 多 server 面而设（设计
+// 件 findings/2026-12-07-mcp-faces-design.md），legacy 路径不读。
 type MCPSpec struct {
 	URL string
 	Cmd string
+	// Name server 名（Status 键；工具名 mcp__<Name>__<tool>）——MCPFaces 必填。
+	Name string
+	// Args stdio 参数。MCPFaces 里 Cmd 只当可执行文件（原样，含空格的路径
+	// 可用），带参走 Args；legacy 仍按空白切分 Cmd。
+	Args []string
+	// Env stdio 子进程环境（"KEY=VALUE"，追加在 os.Environ() 之后，同键覆
+	// 盖；不能移除父变量——mcp-go 语义）。
+	Env []string
+	// Dir stdio 子进程工作目录（空 = 继承父进程）。上游 cwd 缺省为工作目
+	// 录，由装配方填。
+	Dir string
+	// Headers sse/http 请求头（传输级注入）。
+	Headers map[string]string
+	// Transport 传输形态（MCPTransportStdio/SSE/HTTP）；空 = 推断：Cmd≠"" →
+	// stdio，否则 → sse（与 legacy 的 URL=SSE 端点语义一致）。
+	Transport string
+	// TimeoutMs 连接握手/工具列举/工具调用统一超时（<=0 = 30s）。
+	TimeoutMs int
+	// Disabled true = 不连接，状态 disabled。
+	Disabled bool
+	// Trusted false = 不连接，状态 untrusted。零值 fail-closed：不受信任约
+	// 束的来源（如用户级）由装配方显式置 true；信任判定每次 Reload 重判
+	// （不缓存）。
+	Trusted bool
 }
 
 // mcpCache 进程级缓存：每轮 Run 组装会重建工具面，MCP 握手不能跟着重拨
@@ -192,6 +218,9 @@ func MCPCacheStatus() (key string, names []string) {
 	mcpCacheMu.Lock()
 	defer mcpCacheMu.Unlock()
 	for _, f := range mcpFaces {
+		if f == nil {
+			continue // 拨号失败的空面（入缓存防反复重拨）
+		}
 		for _, t := range f.tools {
 			if it, ok := t.(tool.InvokableTool); ok {
 				if info, err := it.Info(context.Background()); err == nil && info != nil {
@@ -211,10 +240,15 @@ func MCPSection() string {
 	if mcpCacheKey == "" {
 		return ""
 	}
-	return mcpFaces[mcpCacheKey].instructions
+	f := mcpFaces[mcpCacheKey]
+	if f == nil {
+		return "" // 拨号失败的空面：无指令段
+	}
+	return f.instructions
 }
 
-// mcpFaceOf 取 MCP 面（缓存命中直用；新键拨号失败缓存空防反复重试）。
+// mcpFaceOf 取 MCP 面（缓存命中直用；新键拨号失败缓存空防反复重试——返回
+// nil，调用方须判空）。
 func mcpFaceOf(ctx context.Context, spec MCPSpec) *mcpFace {
 	if spec.URL == "" && spec.Cmd == "" {
 		return nil
@@ -333,8 +367,16 @@ func NewExtToolsWith(root string, mcp MCPSpec, cfg ExtConfig) []contract.Tool {
 	if mcp.URL == "" && mcp.Cmd == "" {
 		mcp = MCPSpec{URL: os.Getenv("EINO_MCP_URL"), Cmd: os.Getenv("EINO_MCP_CMD")}
 	}
-	out = append(out, mcpFaceOf(ctx, mcp).tools...)
-	return append(Bridge(out), mcpFaceOf(ctx, mcp).resTools...)
+	// nil-face 守卫：未配置（空 spec）与拨号失败（空面入缓存防反复重拨）时
+	// mcpFaceOf 返回 nil——取字段前判空。此前对 nil 指针取字段即 panic：未配
+	// 置 MCP 时 NewExtTools 必崩（全仓零调用故未暴露），拨号失败后
+	// MCPCacheStatus/MCPSection 同患。
+	f := mcpFaceOf(ctx, mcp)
+	if f == nil {
+		return Bridge(out)
+	}
+	out = append(out, f.tools...)
+	return append(Bridge(out), f.resTools...)
 }
 
 // newMCPStdioFace 启动 stdio MCP 子进程并握手（失败静默跳过）。
