@@ -238,6 +238,14 @@ type Options struct {
 	// 重提取（LLM 蒸馏/外部写）归应用异步；panic 由引擎兜底不影响终态。
 	// 最小用法：把摘要追加进 owner 域记忆 markdown，经 AgentsMD 清单注入。
 	TurnEpilogue func(sum TurnEndSummary)
+	// LifecycleHooks 生命周期钩子（D10，nil = 零变化）：会话启动上下文 /
+	// 用户输入前可阻断 / 审批请求观察 / 执行体收尾（可续行——承载 Stop
+	// hook）四个触点。与 TurnEpilogue 的分工：TurnEpilogue 只在自然收束
+	// 触发，是记忆写通道的既有契约；本缝每个执行体收尾都触发、带收束原因，
+	// 不扩前者。ctx = 运行取消面（用户停止 / 删除 / Drain 即取消）；钩子
+	// panic 由引擎兜底，拦不拦只经回调返回值表达（只能收紧不能放宽）。
+	// 语义全貌见 lifecycle.go。
+	LifecycleHooks *LifecycleHooksConfig
 	// FinalGate 收束质量门（nil = 零变化）：自然收束后、终态落盘前按
 	// GateConfig.Checkers 强制验证——失败经 harness_note 门卡 + 反馈消息
 	// 入史回灌重跑（有界，MaxRetries 缺省 2），耗尽 error 收束不静默放行。
@@ -486,6 +494,9 @@ func (m *Manager) Run(ctx context.Context, s *session.Session, userMsg string, a
 	}
 	s.SetTurnHumanInput(humanInput)
 	s.SetTurnGoalRound(goalRound)
+	if humanInput && m.Opt.LifecycleHooks != nil {
+		s.ResetHookContinuations() // D10：人类输入开新轮——Stop 钩子续行计数清零（系统注入的续行轮自身不清）
+	}
 	for _, q := range queued { // 翻「已注入」回执：steer_queued/notify_queued 已建条目，翻态而非补建 user_message（回放不重复）；Kind 非空条目独立事件名（审计区分系统注入与用户输入——notify/goal 同通道，payload Kind 区分）
 		if q.Kind != "" {
 			s.Record(contract.EvNotifyInjected, contract.SteerEvent{ID: q.ID, Text: q.Text, Kind: q.Kind})
@@ -573,6 +584,21 @@ func (m *Manager) Run(ctx context.Context, s *session.Session, userMsg string, a
 	} else {
 		hist = sanitizeHistory(hist)
 	}
+	hist = m.sessionStartAtRun(runCtx, s, hist) // D10 会话启动上下文（nil 钩子 / 已触发 = 原样返回）
+
+	// D10 生命周期：UserPromptSubmit（模型调用前，仅人类输入轮）。附加上下文
+	// （如有）追加在本轮用户消息之后；阻断 = 本轮不发起模型请求（agent 都不
+	// 构造），以理由为回复直接收束。
+	sub := m.userPromptSubmit(runCtx, s, humanInput, userMsgs)
+	userMsgs = sub.msgs
+	if sub.blocked {
+		s.AppendHistory(userMsgs...) // 中断保险同律：提问脉络入史（被阻断的消息也在）
+		s.AppendHistory(schema.UserMessage(promptBlockedNote(sub.reason)))
+		m.reg.Persist(s)
+		m.emit(s, fn, contract.EvTextDelta, contract.Delta{Delta: sub.reason})
+		m.settleTurn(runCtx, s, &runAccum{text: sub.reason, blocked: true}, session.StateEnded, fn, finish)
+		return
+	}
 	history := renderSpeakers(hist)                                                            // T6 署名前缀投影（副本上——原文不带，Extra 携）
 	iter, behaviors, err := m.runIter(runCtx, s, append(history, renderSpeakers(userMsgs)...)) // 当前轮消息同律投影
 	if err != nil {
@@ -583,6 +609,7 @@ func (m *Manager) Run(ctx context.Context, s *session.Session, userMsg string, a
 		s.AppendHistory(userMsgs...)
 		m.reg.Persist(s)
 		finish(session.StateError)
+		m.turnEnd(runCtx, s, nil, TurnEndError)
 		return
 	}
 
@@ -593,7 +620,7 @@ func (m *Manager) Run(ctx context.Context, s *session.Session, userMsg string, a
 	m.reg.Persist(s)
 
 	acc, endState := m.drive(runCtx, s, fn, iter, behaviors)
-	m.settleTurn(s, acc, endState, fn, finish)
+	m.settleTurn(runCtx, s, acc, endState, fn, finish)
 }
 
 // Resume 审批决议后续流（hitl 配套；决议已由应用端点 SetDecision）。
@@ -617,10 +644,11 @@ func (m *Manager) Resume(ctx context.Context, s *session.Session, fn emitFn) {
 	if err != nil {
 		m.emit(s, fn, contract.EvError, contract.ErrorOut{Code: contract.ErrCodeServer, Message: "审批恢复失败：" + err.Error()})
 		finish(session.StateError)
+		m.turnEnd(runCtx, s, nil, TurnEndError)
 		return
 	}
 	acc, endState := m.drive(runCtx, s, fn, iter, behaviors)
-	m.settleTurn(s, acc, endState, fn, finish)
+	m.settleTurn(runCtx, s, acc, endState, fn, finish)
 }
 
 // FlushQueue 立即处理排队消息：打断当前执行体 → 等其收尾 → 排队消息为输入
@@ -684,8 +712,9 @@ func (m *Manager) turnEpilogue(s *session.Session) {
 }
 
 // settleTurn 轮次收尾：自然结束 → 历史追加 + session_end + 终态落盘；
-// 审批挂起 → 不收尾（turnUserMsg 保留供 Resume 完成时追加）。
-func (m *Manager) settleTurn(s *session.Session, acc *runAccum, endState string, fn emitFn, finish func(string)) {
+// 审批挂起 → 不收尾（turnUserMsg 保留供 Resume 完成时追加）。ctx = 运行
+// 取消面（D10 OnTurnEnd 的入参——收尾钩子期间用户停止即取消）。
+func (m *Manager) settleTurn(ctx context.Context, s *session.Session, acc *runAccum, endState string, fn emitFn, finish func(string)) {
 	if s.Stopped() || endState == session.StatePendingApproval || endState == "" {
 		return // 挂起/静默收线：轮次未完或无产出
 	}
@@ -715,8 +744,10 @@ func (m *Manager) settleTurn(s *session.Session, acc *runAccum, endState string,
 	// 标题在途注册必须先于 finish（状态可观测）：观察者轮到 StateEnded 后即查
 	// TitleFlight join，注册晚于翻转即开窗——nil 被误读为「无在途」，断言抢在
 	// genTitle 写入前读标题（TestSuspendedFirstTurnGeneratesTitle 实测 flake）。
-	// goroutine 起点不动，只提前发布信号。
-	launchTitle := firstTurn && s.TitleOf() == ""
+	// goroutine 起点不动，只提前发布信号。被 UserPromptSubmit 钩子阻断的轮
+	// 不生成标题（标题生成是一次模型调用——阻断轮承诺不发起模型请求；首轮
+	// 标记未被消费，标题留给首个真模型轮）。
+	launchTitle := firstTurn && s.TitleOf() == "" && !(acc != nil && acc.blocked)
 	var titleDone func()
 	if launchTitle {
 		titleDone = s.MarkTitleFlight() // 在途信号挂会话：Run 后写可 join（测试收尾/删除方等待锚点）
@@ -729,7 +760,11 @@ func (m *Manager) settleTurn(s *session.Session, acc *runAccum, endState string,
 	s.ClearTurnGrant()
 	s.SetPendingApproval("")
 	fn(endEv)
-	if endState == session.StateEnded {
+	// D10 执行体收尾触点（nil 钩子 = 零调用零变化）：每个执行体收尾都触发。
+	// 续行成立则本轮不再 goal 自续（Stop 钩子先于 goal 续行——上游 Stop
+	// hook 在 goal accounting 之前；两者不同时起轮，续行轮自己收束时再判）。
+	continued := m.turnEnd(ctx, s, acc, turnEndReason(endState))
+	if endState == session.StateEnded && !continued {
 		m.goalDrive(s) // goal 自动续行（自然收束唯一续行面——挂起/error 终态不续）
 	}
 	if m.Opt.TurnEpilogue != nil && endState == session.StateEnded {

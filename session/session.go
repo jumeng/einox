@@ -134,6 +134,8 @@ type Session struct {
 	turnUserMsg   string                 // 轮次用户消息（跨审批中断保留）
 	turnFirst     bool                   // 本轮开始前历史无 assistant（首轮标记——Run 入口判定跨挂起保留，U-1；不落盘：跨进程恢复的挂起轮零值回退，与标题输入 turnUserMsg 同降级）
 	notifySpent   int                    // 后台通知连续自续已花费预算（W-3 自激护栏；用户消息消费清零，通知自身不恢复）
+	hookStarted   bool                   // 生命周期 SessionStart 已触发（D10——每会话对象一次：重开/Reattach 的新对象再触发；不落盘，见 lifecycle.go）
+	hookCont      int                    // Stop 钩子续行已花费次数（D10 续行护栏；人类输入轮清零，上限归引擎；不落盘）
 	participants  []contract.Participant // T6 参与者名册（多人群聊/坐席协同；落盘随 session.json，变更经 participant_update 事件落流）
 	turnActor     *contract.Participant  // T6 当轮说话人（渠道/应用 Run 前设置；跨审批中断保留保 Requester/Operator 连续；不落盘——轮次事实）
 }

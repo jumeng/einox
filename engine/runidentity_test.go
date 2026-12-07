@@ -52,7 +52,6 @@ func (g *goalAwareModel) Stream(ctx context.Context, in []*schema.Message, o ...
 func executorIdentityFixture(t *testing.T, ignoreCtx bool) (*Manager, *session.Session) {
 	t.Helper()
 	entered, release := make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() { close(release) })
 	var once sync.Once
 	f := &goalAwareModel{goalCallModel{calls: []schema.ToolCall{
 		gcOf("create_goal", `{"objective":"完成重构","max_goal_rounds":5}`),
@@ -90,7 +89,29 @@ func executorIdentityFixture(t *testing.T, ignoreCtx bool) (*Manager, *session.S
 		}
 	})
 	s := m.Registry().Create("张三", "任务", "manual", contract.UserPrefs{Model: "p/m"})
+	// 驻留桩的放行与收口等待须先于 TempDir 清理执行（Cleanup 后登记先执行）：
+	// 续行轮 / FlushQueue 接管轮在后台 goroutine 里跑，直接清理会与在途落盘
+	// 竞态（-count 加压下偶现「directory not empty」）。
+	t.Cleanup(func() {
+		close(release)
+		waitRunDone(t, s)
+	})
 	return m, s
+}
+
+// waitRunDone 等会话上没有在飞执行体（RunDone 归 nil——自续链在通道易主
+// 窗口内通道恒非 nil，归 nil 即真静默）并 join 标题在途写。
+func waitRunDone(t *testing.T, s *session.Session) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if s.RunDone() == nil {
+			waitTitleFlight(t, s)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("执行体 5s 未收口（state=%s）", s.StateOf())
 }
 
 // TestExecutorIdentityRunDoneNotStolen 续行轮在飞：RunDone 须仍是它自己的通道
@@ -148,4 +169,5 @@ func TestExecutorIdentityFlushQueueDuringSuccessor(t *testing.T) {
 	if n := s.QueueLen(); n != 0 {
 		t.Fatalf("插队消息未被消费：QueueLen=%d", n)
 	}
+	// 接管轮仍在飞：收口由夹具的 Cleanup 等待（断言只锚队列消费时点）
 }

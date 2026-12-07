@@ -99,6 +99,9 @@ func (m *Manager) newSummarizationMiddleware(ctx context.Context, s *session.Ses
 	}
 	// 溯源路径注入包装：transcript 取回指引追加进摘要信封末尾（copy-on-write
 	// 不动 finalizer 产物原消息——PreserveSkills 与溯源段两全）。
+	// compacted 本次模型调用内是否发生压缩（Callback 摘要成功 / 清窗兜底置位；
+	// D10 外包装 compactHookWrap 在 BeforeModelRewriteState 返回前消费后复位）。
+	var compacted bool
 	finalizeWithTrace := func(ctx context.Context, orig []*schema.Message, summary *schema.Message) ([]*schema.Message, error) {
 		out, err := finalizer(ctx, orig, summary)
 		if err != nil {
@@ -142,15 +145,24 @@ func (m *Manager) newSummarizationMiddleware(ctx context.Context, s *session.Ses
 				Detail: "被压缩内容以摘要形态注入后续上下文；全文 " + transcriptPath(s) + "（read_file 可溯源）；摘要已固化（下次运行直接续用，免重摘要）",
 			})
 			m.persistCompactCache(s, before.Messages, after.Messages) // T8 方案甲
+			compacted = true                                          // D10：本次调用内发生压缩（水位已在此取定——钩子上下文入史在其后）
 			return nil
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	return &clearWindowFallback{
+	fallback := &clearWindowFallback{
 		TypedBaseChatModelAgentMiddleware: &adk.TypedBaseChatModelAgentMiddleware[*schema.Message]{},
 		inner:                             inner, st: m.reg.Store(), sess: s,
+		mark: func() { compacted = true }, // 清窗兜底同属压缩：D10 compact 源照常触发
+	}
+	if h := m.Opt.LifecycleHooks; h == nil || h.OnSessionStart == nil {
+		return fallback, nil // 零变化：无 SessionStart 钩子不包层
+	}
+	return &compactHookWrap{
+		TypedBaseChatModelAgentMiddleware: &adk.TypedBaseChatModelAgentMiddleware[*schema.Message]{},
+		inner:                             fallback, m: m, s: s, compacted: &compacted,
 	}, nil
 }
 
@@ -267,6 +279,7 @@ type clearWindowFallback struct {
 	inner adk.ChatModelAgentMiddleware
 	st    session.Store
 	sess  *session.Session // 清窗通知卡 Record 面
+	mark  func()           // 清窗发生时的回调（D10 压缩标志；nil = 无）
 }
 
 func (c *clearWindowFallback) BeforeModelRewriteState(
@@ -277,6 +290,9 @@ func (c *clearWindowFallback) BeforeModelRewriteState(
 		return nctx, nstate, nil
 	}
 	writeTranscript(c.st, c.sess, state.Messages)
+	if c.mark != nil {
+		c.mark()
+	}
 	c.sess.Record(contract.EvHarnessNote, contract.HarnessNote{
 		Kind:   "compaction",
 		Title:  "摘要失败，已清窗续跑（保留最近上下文）",

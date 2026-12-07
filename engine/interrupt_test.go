@@ -25,7 +25,7 @@ func TestInterruptMarkerInHistory(t *testing.T) {
 	s := m.Registry().Create("张三", "会停", "auto", contract.UserPrefs{Model: "p/m"})
 	s.SetState(session.StateRunning)
 
-	m.interruptUnlessStopped(s, func(session.Event) {})
+	m.interruptUnlessStopped(context.Background(), s, func(session.Event) {})
 
 	hist := s.CloneHistory()
 	if len(hist) == 0 {

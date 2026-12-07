@@ -35,6 +35,8 @@ type runAccum struct {
 	toolCalls []schema.ToolCall // 当前段 tool_calls 缓冲
 	tcSlots   map[int]int       // 流式分片槽：Index 锚 → toolCalls 位
 	msgs      []*schema.Message // 轮内消息序列（历史回传用）
+	blocked   bool              // 本轮被 UserPromptSubmit 钩子阻断（D10：未发起模型请求——不生成标题、
+	// OnTurnEnd 带 PromptBlocked 且不续行；msgs 恒空，text = 阻断理由）
 }
 
 func (a *runAccum) addText(t string) {
@@ -175,12 +177,13 @@ func (m *Manager) suspendTurn(s *session.Session, acc *runAccum, id string, time
 	return acc, session.StatePendingApproval, nil
 }
 
-// pump 事件泵：迭代 runner 事件 → 契约事件分类（Run/Resume 共用）。
+// pump 事件泵：迭代 runner 事件 → 契约事件分类（Run/Resume 共用）。ctx =
+// 运行取消面（中断收尾时交给 D10 OnTurnEnd——该路径上它已取消）。
 // 返回 (本轮累积, 终态, 终态模型错误)：StatePendingApproval = 审批挂起
 // （调用方不收尾）；endState 空 = 静默收线（停止/断连）。est = 上下文分类
 // 估算（usage 事件用）。第三返回值非空 ⟺ OVERFLOW 类终态错误且未发卡
 // （其余终态错误就地发卡后归零——超窗裁决权在上层 pumpWithOverflow）。
-func (m *Manager) pump(s *session.Session, iter *adk.AsyncIterator[*adk.AgentEvent], fn emitFn, est ctxEstimates, behaviors map[string]string) (*runAccum, string, error) {
+func (m *Manager) pump(ctx context.Context, s *session.Session, iter *adk.AsyncIterator[*adk.AgentEvent], fn emitFn, est ctxEstimates, behaviors map[string]string) (*runAccum, string, error) {
 	acc := &runAccum{}
 	endState := session.StateEnded
 	subCalls := map[string]string{} // 子代理 callID → 工具名（EvSubAgent tool_result 契约语义=工具名，配对回填）
@@ -194,7 +197,7 @@ func (m *Manager) pump(s *session.Session, iter *adk.AsyncIterator[*adk.AgentEve
 				return nil, "", nil // 删除：静默（磁盘零残留）
 			}
 			if errors.Is(ev.Err, context.Canceled) {
-				m.interruptUnlessStopped(s, fn) // 断连/停止：中断收尾
+				m.interruptUnlessStopped(ctx, s, fn) // 断连/停止：中断收尾
 				return nil, "", nil
 			}
 			var wr *adk.WillRetryError
@@ -286,6 +289,7 @@ func (m *Manager) pump(s *session.Session, iter *adk.AsyncIterator[*adk.AgentEve
 				// 顶层旧字段 = 首项镜像（旧回放/旧前端按 N=1 单卡渲染——兼容）
 				req.Tool, req.Action, req.Plan = cards[0].Tool, cards[0].Action, cards[0].Plan
 				req.PlanMode, req.Note, req.Diff = cards[0].PlanMode, cards[0].Note, cards[0].Diff
+				m.permissionRequest(s, req) // D10 观察点（nil 钩子零调用）：路由裁决后、发卡前——只看不可改
 				m.emit(s, fn, contract.EvApprovalRequest, req)
 				s.SetPendingApproval(appID)
 				s.SetPendingItems(ids)       // 超时批量拒 / 端点覆盖校验依据
@@ -313,7 +317,7 @@ func (m *Manager) pump(s *session.Session, iter *adk.AsyncIterator[*adk.AgentEve
 			// 立即收线 error 态（不再赌下一次 iter.Next 送错——事件层客户
 			// 副本被中途弃读后内部管线可能互等，即「卡 running」旧病根）
 			if stop == outDeleted {
-				m.interruptUnlessStopped(s, fn)
+				m.interruptUnlessStopped(ctx, s, fn)
 				return nil, "", nil
 			}
 			if stop == outOverflow {
@@ -336,7 +340,7 @@ func (m *Manager) pump(s *session.Session, iter *adk.AsyncIterator[*adk.AgentEve
 // 为输入）。打断语义告知（codex interrupted marker 对位）：中断轮的历史追
 // 加一条系统注记——模型续聊时知晓打断语境与「工具可能部分执行」语义，不
 // 假设中断前操作都已成功。
-func (m *Manager) interruptUnlessStopped(s *session.Session, fn emitFn) {
+func (m *Manager) interruptUnlessStopped(ctx context.Context, s *session.Session, fn emitFn) {
 	if s.Stopped() {
 		return
 	}
@@ -344,11 +348,13 @@ func (m *Manager) interruptUnlessStopped(s *session.Session, fn emitFn) {
 		m.appendInterruptMarker(s)
 		m.emit(s, fn, contract.EvInterrupted, contract.InterruptOut{Message: "已打断当前任务，立即处理排队消息"})
 		m.finishOf(s)(session.StateError)
+		m.turnEnd(ctx, s, nil, TurnEndInterrupted) // D10 执行体收尾（打断形态；nil 钩子零调用）
 		return
 	}
 	m.appendInterruptMarker(s)
 	m.emit(s, fn, contract.EvError, contract.ErrorOut{Code: contract.ErrCodeAborted, Message: "手动停止，任务中断（已执行的操作不回滚）"})
 	m.finishOf(s)(session.StateError)
+	m.turnEnd(ctx, s, nil, TurnEndStopped) // D10 执行体收尾（取消形态；nil 钩子零调用）
 }
 
 // appendInterruptMarker 打断历史标记（部分执行语义三义：被打断/后台进程可

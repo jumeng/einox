@@ -25,7 +25,7 @@ import (
 // 交此处裁决：可裁剪即重装配重试；不可行或重试后仍超窗——如实发卡。
 func (m *Manager) pumpWithOverflow(runCtx context.Context, s *session.Session, fn emitFn,
 	iter *adk.AsyncIterator[*adk.AgentEvent], behaviors map[string]string) (*runAccum, string) {
-	acc, endState, rerr := m.pump(s, iter, fn, m.estimateContext(s), behaviors)
+	acc, endState, rerr := m.pump(runCtx, s, iter, fn, m.estimateContext(s), behaviors)
 	if endState != session.StateError || rerr == nil {
 		return acc, endState
 	}
@@ -40,7 +40,7 @@ func (m *Manager) pumpWithOverflow(runCtx context.Context, s *session.Session, f
 		}
 		return acc, endState
 	}
-	acc, endState, rerr = m.pump(s, iter2, fn, m.estimateContext(s), behaviors2)
+	acc, endState, rerr = m.pump(runCtx, s, iter2, fn, m.estimateContext(s), behaviors2)
 	if rerr != nil { // 重试后仍超窗：有界 1 次，如实报错
 		m.emit(s, fn, contract.EvError, errCard(rerr))
 	}
