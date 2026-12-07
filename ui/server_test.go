@@ -266,8 +266,9 @@ func newE2EServer(t *testing.T, cfg Config) (http.Handler, *session.Session) {
 	// 仍有写入落在状态可观测之后——finish 的终态落盘、wipeWorkspace、首轮标题
 	// 异步写（TitleFlight→genTitle→Persist）；测试不等它们就返回会与 TempDir
 	// 清理竞争（-race 负载下偶现 ENOTEMPTY）。在飞判定用状态+队列而非
-	// RunDone：前驱执行体退出时的 RunFinished 会摘走窗口期内新起轮的通道
-	// （引擎既有竞态，待裁决），在飞轮读到的也是 nil。
+	// RunDone：曾因前驱执行体退出时无条件摘「当前」通道（收尾晚于状态可
+	// 观测的竞态——v0.9.1 起执行体收尾按身份 EndRun，根因已修，RunDone
+	// 恢复可靠），在飞轮读到 nil；夹具仍以状态+队列为锚（确定性更佳）。
 	t.Cleanup(func() {
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) && (s.StateOf() == session.StateRunning || s.QueueLen() != 0) {

@@ -430,8 +430,9 @@ func (m *Manager) finishOf(s *session.Session) func(string) {
 // beginTurn 轮执行体装配（Run/Resume 共用——曾两处逐字复制：新增一个 ctx
 // 携带值漏改一处即续流路径行为分叉，恰落在审批续流这类测试最难覆盖面上）。
 // 契约值注入（工具层审计主体 = 当轮说话人——Run 起新轮、Resume 跨审批中断
-// 保留；文件变更记录；读图门禁；failover live 转发面）+ cancel 登记 + 收尾
-// （cancel / 摘登记 / RunFinished）。
+// 保留；文件变更记录；读图门禁；failover live 转发面）+ 执行体登记与收尾
+// （RegisterRun / EndRun——按身份摘：收尾晚于状态可观测时，不碰窗口期内后
+// 继轮挂上的通道与取消口）。
 func (m *Manager) beginTurn(ctx context.Context, s *session.Session, fn emitFn) (context.Context, func()) {
 	runCtx, cancel := context.WithCancel(ctx)
 	runCtx = contract.WithOperator(runCtx, m.operatorOf(s))
@@ -439,11 +440,11 @@ func (m *Manager) beginTurn(ctx context.Context, s *session.Session, fn emitFn) 
 	runCtx = contract.WithImageInput(runCtx, m.imageCapableOf(s))
 	runCtx = withEmitFn(runCtx, fn)
 	runCtx = llm.WithImageOffloadSink(runCtx, imgOffloadSink{s: s}) // C3 驱逐决策粘滞+落流（子面/摘要面不注入＝零变化）
-	s.SetCancel(cancel)
+	// 本轮执行体登记（取消口 + 通道身份）——收尾按身份摘
+	run := s.RegisterRun(cancel)
 	return runCtx, func() {
 		cancel()
-		s.SetCancel(nil)
-		s.RunFinished()
+		s.EndRun(run)
 	}
 }
 

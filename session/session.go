@@ -910,8 +910,13 @@ func (s *Session) RunDone() <-chan struct{} {
 	return s.runDone
 }
 
-// RunFinished 执行体收尾（Run/Resume defer 调用；摘下并关闭 runDone——
-// 等待者以 close 为同步点，此后 BeginRun 才可能创建新通道，无别名竞态）。
+// RunFinished 执行体收尾（摘下并关闭「当前」runDone）。
+//
+// Deprecated: 无条件摘「当前」通道——收尾晚于状态可观测（settleTurn 的 finish
+// 先行）时，窗口期内新起轮（goal/notify 自续、FlushQueue、用户续发）挂上的新
+// 通道会被前驱摘走并提前关闭（在飞轮 RunDone()==nil、Drain 误报收尾、
+// FlushQueue 误判执行体已退出）。执行体装配方改用 EndRun（按身份收尾）；本方
+// 法仅为兼容保留，勿与 EndRun 并用（同一通道重关即 panic）。
 func (s *Session) RunFinished() {
 	s.mu.Lock()
 	ch := s.runDone
@@ -919,6 +924,37 @@ func (s *Session) RunFinished() {
 	s.mu.Unlock()
 	if ch != nil {
 		close(ch)
+	}
+}
+
+// RunHandle 执行体身份句柄（RegisterRun 起跑时取得；EndRun 持它收尾）。不透
+// 明——通道不外露，等待面只经 RunDone 快照。
+type RunHandle struct{ done chan struct{} }
+
+// RegisterRun 执行体装配方起跑时调用（单锁原子：登记本轮取消口 + 取回本轮通
+// 道句柄）。通道由抢占方（BeginRun/BeginResume/ContinueOrNotifyKind）起跑前
+// 挂好；直接驱动 Run 而未抢占的调用方取到零值句柄（无通道，仅登记取消口）。
+func (s *Session) RegisterRun(cancel context.CancelFunc) RunHandle {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancel = cancel
+	return RunHandle{done: s.runDone}
+}
+
+// EndRun 执行体收尾（按身份）。会话上登记的仍是本轮通道才摘登记（runDone 与
+// cancel 同归本轮执行体，一并摘）；通道已易主——状态先可观测、收尾落后的窗口
+// 内新起轮已挂新通道——则不动后继的登记（其 cancel 仍在：CancelRun/Stop/Drain
+// 照常可达）。无论是否易主都关闭本轮自己的通道：等待者以 close 为同步点，每
+// 轮通道只由其执行体关一次（无重关）。
+func (s *Session) EndRun(run RunHandle) {
+	s.mu.Lock()
+	if s.runDone == run.done {
+		s.runDone = nil
+		s.cancel = nil
+	}
+	s.mu.Unlock()
+	if run.done != nil {
+		close(run.done)
 	}
 }
 

@@ -2,6 +2,26 @@
 
 einox 版本日志。v0.5.0 起发布时实时维护；更早四版于 2026-09-07 回溯补档——v0.2.0/v0.4.0 为 tag 注文原文搬运（零转述失真），v0.1.1/v0.3.0 为区间提交提炼（无版本说明原文，细节以 git log 区间为准）。
 
+## v0.9.1（2026-12-07）
+
+自 v0.9.0（2026-11-30）以来 1 个提交、7 文件 +336/−10。版本主线：**引擎执行体收尾按身份（A11——einox-work D8 段七翻出、批 C 段零落地）**。修复版，零 API 破坏：新增 `session.RunHandle`/`RegisterRun`/`EndRun`，`RunFinished` 保留原行为并标 `Deprecated`；`contract`/`workflow` 零改动——消费者零改动升级。
+
+### 修复：执行体收尾按身份（session/session.go + engine/manager.go beginTurn）
+
+- **机理**：`settleTurn` 的 `finish` 让会话终态先对客户端可观测，执行体收尾却在 run goroutine 的 `defer endTurn` 里、晚于它，且**无条件**摘「当前」`runDone` 通道（`RunFinished`）并清「当前」取消口（`SetCancel(nil)`）。窗口期内起新轮——goal 自动续行（同一次 settleTurn 内 `finish` 之后经 `ContinueOrNotifyKind(wake)` 挂新通道并 `go m.Run`，**确定性命中**）、notify 自续、`FlushQueue`、用户续发、审批续流——挂上的新通道与新取消口被前驱收尾摘走。
+- **三表现**（v0.9.0 三件回归全红，非 `-race` 亦红）：①续行轮在飞时 `RunDone()==nil`——`Registry.Drain` 等不到在飞续行轮即报告全部收尾（优雅停机漏等）；②续行轮在飞时 `CancelRun()` 成 no-op——停止按钮/会话删除 `Stop()`/`Registry.Drain`/`FlushQueue` 对后继轮不可达（同源第二处=取消口）；③续行轮在飞时 `FlushQueue` 误判执行体已退出而返回 false（插队消息滞留）。
+- **修法**：执行体收尾按身份。新增不透明句柄 `session.RunHandle`——`RegisterRun(cancel) RunHandle`（执行体起跑时单锁原子登记本轮取消口 + 取回本轮通道身份；通道仍由抢占方 `BeginRun`/`BeginResume`/`ContinueOrNotifyKind` 起跑前挂好）+ `EndRun(run)`（会话上登记的仍是本轮通道才摘 `runDone` 与 `cancel`；通道已易主则不动后继的登记；无论是否易主都关闭本轮自己的通道——等待者以 close 为同步点，每轮通道只由其执行体关一次）。引擎 `beginTurn` 改 `RegisterRun`/`EndRun`。
+- **为何不选调序**（让前驱收尾先于后继起跑）：状态先可观测是既有契约，且用户续发/`FlushQueue`/`Resume` 续流各有独立窗口，调序只能堵 goal 一条；按身份收尾是根因修法。
+- **`RunFinished()` 标 `Deprecated`**：原行为保留（补丁版不破 API，既有直呼方不受影响）；注释写明竞态与「勿与 `EndRun` 并用——同一通道重关即 panic」。
+- **连带**：notify 滞留尾巴兜底 goroutine（`NotifyOwner`）等的是其捕获那一刻的通道——此前通道被换下且旧码永不关闭旧通道即永久泄漏；现每轮通道总被其执行体关闭，goroutine 如期释放。
+- **登记差异（不修）**：`FlushQueue` 在「捕获旧通道→通道易主」窄窗内仍可能返回 false（旧通道被前驱关闭后 `BeginRun` 见 running 即拒）——重试即愈。
+
+### 验证
+
+- 回归三件 `engine/runidentity_test.go`（`TestExecutorIdentityRunDoneNotStolen`/`TestExecutorIdentityCancelRunReachesSuccessor`/`TestExecutorIdentityFlushQueueDuringSuccessor`）：v0.9.0 全红 → 修复后 `-count=5` 全绿。夹具以 `TurnEpilogue` 给「前驱收尾晚于后继起跑」定序（`TurnEpilogue` 在 settleTurn 尾部同步调用、早于 run goroutine 的 `defer endTurn`；让它等到续行轮已进工具才放行），把调度巧合变成确定性时序。
+- `session/runidentity_test.go`：`EndRun` 三态（通道仍属本轮→摘 `runDone`+`cancel` 并关闭通道；通道已易主→后继登记原样保留、前驱只关自己的通道；零值句柄→只摘取消口、不关通道）`-race -count=3` 全绿。
+- 全量门 `go build ./... && go vet ./... && go test -race -count=1 ./engine/ ./session/ ./channels/... ./ui/ ./workflow/` 三跑全绿；`go test ./...`（CI 第一门）一遍全绿；gofmt 干净。
+
 ## v0.9.0（2026-11-30）
 
 自 v0.8.0（2026-11-22）以来 9 个提交（含 CHANGELOG 维护两笔）、13 文件 +3422/−9。版本主线：**耐久工作流执行引擎（D8/A3③ 切线——einox-work D8 Workflow 的基座地基）**。纯 additive：新增独立顶层 `workflow` 包，`contract`/`engine` 零改动、零既有 API 改动——应用不 import 即不进构建；包内依赖仅 `internal/shortid`、`internal/strutil`，零 eino 类型。机制与执行面分离：基座只做 Run/Node/Journal/Event 状态机+并发调度+journal 断点重放，步骤执行器由应用经 `Executor` 回调注入——基座不解释脚本文本（`ScriptText` 逐字节存 run.json，仅为可见面与 resume 哈希前提）、不感知模型/工具实现；定义格式解析/模型面工具/v4 投影/门控/saved-workflows 全在应用（设计件 findings/2026-11-22-workflow-engine-design.md，本地留存不入分发）。

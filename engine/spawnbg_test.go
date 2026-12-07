@@ -98,7 +98,8 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 // 只 join 首轮标题），其 persist/wipeWorkspace 写尾与 t.TempDir 的 RemoveAll
 // 竞态（TestBgSessionGateReserve 实测 4/30 ENOTEMPTY，两 eino 版本同率）。
 // 判据次序有讲究：队列先判（done 后无新生产者，队列空 ⇒ 不再可能有执行体
-// 起跑）、runDone 后判（nil = RunFinished 已摘通道，settle 写尾全落）。
+// 起跑）、runDone 后判（nil = 执行体收尾已 EndRun 摘通道——收尾按身份，
+// 前驱不再摘走窗口期内后继的通道；settle 写尾全落）。
 func waitBgQuiescent(t *testing.T, s *session.Session) {
 	t.Helper()
 	waitFor(t, "后台自续链收口（队列排空+执行体收尾）", func() bool {
