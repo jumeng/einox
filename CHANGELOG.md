@@ -4,7 +4,7 @@ einox 版本日志。v0.5.0 起发布时实时维护；更早四版于 2026-09-0
 
 ## v0.11.0（2026-12-08）
 
-自 v0.10.0（2026-12-07）以来 3 个提交（含 CHANGELOG 一笔）、27 文件 +4.7k/−140。版本主线：**子会话记录缝（`SubAgentsConfig.ChildSessions`——einox-work D12 基座缝）与逐轮变更备份缝（`Options.TurnBackup`——einox-work D2 基座缝）**。两缝各自 additive、nil 即零行为变化；既有 API 零破坏（`applypatch.applyOps` 为包内函数，公开的 `Apply`/`ApplyMounts`/`ApplyDry` 签名不变）——消费者零改动升级。
+自 v0.10.0（2026-12-07）以来 5 个提交（含 CHANGELOG 两笔）、28 文件 +4.8k/−145。版本主线：**子会话记录缝（`SubAgentsConfig.ChildSessions`——einox-work D12 基座缝）与逐轮变更备份缝（`Options.TurnBackup`——einox-work D2 基座缝）**。两缝各自 additive、nil 即零行为变化；既有 API 零破坏（`applypatch.applyOps` 为包内函数，公开的 `Apply`/`ApplyMounts`/`ApplyDry` 签名不变）——消费者零改动升级。
 
 ### 新增：子会话记录缝（engine/subsession.go + session——`SubAgentsConfig.ChildSessions *SubagentSessionsConfig`）
 
@@ -27,6 +27,7 @@ einox 版本日志。v0.5.0 起发布时实时维护；更早四版于 2026-09-0
 
 ### 修复
 
+- **`briefOf` 不再重建已清的会话工作区**（既有缺陷，einox-work 打开逐轮备份后其桥测试在 `-count` 加压下 17/40 撞目录清理才暴露）：`settleTurn` 先 `wipeWorkspace`、后 `turnEnd`（D10 `OnTurnEnd` 载荷经 `briefOf` 取概要），而 `briefOf` 经 `workspaceOf`（惰性建目录）取工作区相对路径——每次自然收束都把刚清掉的工作区目录重建回来（空壳 `workspaces/<sid>/`），晚到的建目录写还会与调用方的目录清理相撞。现 `WorkspaceRel` 直赋（恒 `.`），不经 `workspaceOf`；需要目录的调用方（工具面/快照/备份）自行创建。回归 `TestBriefOfDoesNotRecreateWipedWorkspace`（旧码红/新码绿）。
 - `linediff.Multiset` 增删计数符号（设计期原型后的单元测试抓出）；清单加载按请求 id 过滤时「找到即摘除」使过滤提前失效（多备份场景才暴露）——两处都在落地前修正，无已发布行为受影响。
 
 ### 边界与登记差异
@@ -38,7 +39,7 @@ einox 版本日志。v0.5.0 起发布时实时维护；更早四版于 2026-09-0
 
 - 子会话缝：`engine/subsession_test.go` 14 件 + `session/subagent_test.go` 5 件——同步/后台端到端与冷读、**并行同步派发不串**（回声子模型，`-count=60 -race`）、仅记录面零落穿（golden）、两开关同开、usage 不因记录面上卷、拓扑差分（开关开/关的父历史与事件序逐项一致）、取消/父轮取消/失败/重启 lost、父删时后台在跑、级联删除、列表与检索排除、TTL 随父、开关关零变化（`SessionListItem` 普通会话 JSON 无 `kind` 键）。
 - 逐轮备份缝：`engine/turnbackup_test.go` 15 件——跨审批挂起/续流单份备份、三工具、停止/超时定稿、wipe 后 missing、六判定、失败补偿、残留日志收拾、保留裁剪、shell 差分四序与超界、路径篡改、清单不可读、二进制/超限、开关关零变化；`internal/linediff` 5 件。
-- 全量门 `go build ./... && go vet ./... && go test -race -count=1 ./...` 四跑全绿（两缝各两跑）；linux/windows 交叉编译过；gofmt 干净。
+- 全量门 `go build ./... && go vet ./... && go test -race -count=1 ./...` 七跑全绿（两缝各两跑 + 终版三跑，26 包）；linux/windows 交叉编译过；gofmt 干净。
 
 ## v0.10.0（2026-12-07）
 
