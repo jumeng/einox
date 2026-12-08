@@ -2,6 +2,44 @@
 
 einox 版本日志。v0.5.0 起发布时实时维护；更早四版于 2026-09-07 回溯补档——v0.2.0/v0.4.0 为 tag 注文原文搬运（零转述失真），v0.1.1/v0.3.0 为区间提交提炼（无版本说明原文，细节以 git log 区间为准）。
 
+## v0.11.0（2026-12-08）
+
+自 v0.10.0（2026-12-07）以来 3 个提交（含 CHANGELOG 一笔）、27 文件 +4.7k/−140。版本主线：**子会话记录缝（`SubAgentsConfig.ChildSessions`——einox-work D12 基座缝）与逐轮变更备份缝（`Options.TurnBackup`——einox-work D2 基座缝）**。两缝各自 additive、nil 即零行为变化；既有 API 零破坏（`applypatch.applyOps` 为包内函数，公开的 `Apply`/`ApplyMounts`/`ApplyDry` 签名不变）——消费者零改动升级。
+
+### 新增：子会话记录缝（engine/subsession.go + session——`SubAgentsConfig.ChildSessions *SubagentSessionsConfig`）
+
+- **每次 spawn 派发记成子会话**（同步 / 后台两档；执行核不变——仍是内联 adk 子代理）：经 `Registry.CreateChild(owner, parentSID, title, model)` 专用构造路径建 kind=subagent 的会话（`ParentSID`=父、**不继承历史**、与 side 同享父工作区、不触发 `Create` 的清道夫）；子代理对话以标准契约事件记入——`user_message`（任务载荷）/`text_delta`（消息粒度）/`tool_call`（`args_digest` 承载**完整入参**——语义复用）/`tool_result`（`preview` 承载**全文**）/`error`/`session_end`，与正常会话同形，子会话面板走既有 `SessionPane` 通路。
+- **父流两个生命周期事件**（`contract.EvSubagentSpawned`/`EvSubagentStopped`，只受 `ChildSessions` 门控）：spawned 载荷 `child_session_id`/`agent_id`（spawn 短键 `sp<N>`）/`execution_id`（**进程域前缀 + 短键**——短键重启归零会撞号，执行标识重启前后必不同，是停止凭据的身份依据）/`agent_type`/`title`/`prompt`/`background`/`parent_tool_call_id`（两档都带：eino 工具节点把调用 id 放进 ctx，`compose.GetToolCallID` 可取）；stopped 载荷 `status` 用归一词表 completed|failed|cancelled（对位上游 completed|failed|stopped|killed）+ `error`/`partial` 摘要。**lost 不落流**：`RecoverInterrupted` 跳过 kind=subagent 的记录，`Manager.SubagentRuns(sid)` 按「已派发、无 stopped、本进程不在册」合成。
+- **采流闸成体系**：子代理内部事件要到达父泵，须 agent_tool 转发——转发闸（`ToolsConfig.EmitInternalEvents`）随 `EmitEvents ‖ ChildSessions` 开启；泵的消费闸分档——`EmitEvents` 一律消费（既有不变），**仅 `ChildSessions` 时只消费路由得到的 spawn 子代理事件**（每次派发一个唯一子代理名，经 ctx 信号带到子代理构造处；拓扑子代理的输出是父运行共享状态的一部分，记录面不改变其既有路径——差分实测后收窄）。闸内两路各受各的门控：向父流转发 `EvSubAgent` 与 usage 上卷只看 `EmitEvents`（原条件 `spawnID != ""` 在记录面单开时会上卷、污染父流量口径——改挂转发路）。
+- **单写者不变量**：后台档由派生泵 goroutine 采流、`finishSpawnBG` 同 goroutine 定稿；同步档由父泵采流（工具调用并行执行、父泵是流的唯一消费者），**工具 goroutine 只写结论不定稿**——定稿推迟到父流 `tool_result` 入流之后（否则 `session_end` 会写到子会话正文之前），执行体收尾兜底。
+- **可见性与生命周期**：子会话不进 `List`/`Search`/`ListAll`/`SidesOf`/recall 检索面（`ListPersistedRecent` 自新往旧取够 n 个非子会话）；随父删除级联（内存与盘面两路）；TTL **随父不随己**（父过期随删、孤儿按己回收）；`SessionListItem`/`SessionBrief` 暴露 `kind`（side 带 `kind=side` 与 `parent_sid`，普通会话零字节增量）。
+- 装配文档 `docs/04-assembly.md` Options 表与「自由裁剪」表补行；`docs/03-capabilities.md` 事件族表登记两个新事件。
+
+### 新增：逐轮变更备份缝（engine/turnbackup.go + engine/rewind.go——`Options.TurnBackup *TurnBackupConfig`）
+
+- **采集面**：写工具经 ctx 上报（`contract.WriteReporter{Write, Shell}`，零 eino；`beginTurn` 注入——审批续流后工具以新 ctx 重放，续流体同样在上报）。`apply_patch`（落盘段全部成功后逐文件上报，复用事务回滚留底；改名=删旧+建新两条；失败/回滚/`dry_run` 不进备份）、`edit_file`、`delete_file` 接入；**二进制闸**（含 NUL/非法 UTF-8 不存内容——JSON 字符串化会把非法字节换成 U+FFFD，静默损坏备份）与单文件上限在上报器统一判。
+- **「轮」跨执行体**：待定稿区挂会话域（`sessions/<sid>/turn-backups/pending/`，一笔一文件即时落盘——崩溃/挂起/中断不丢已发生的写）；挂起体不 settle，收束体把此前全部待定稿写并入**同一份**备份（审批续流不拆轮）；定稿点=一切终态翻转点（`settleTurn` 在 `session_end` 之前、`interruptUnlessStopped`、挂起超时、忽略提问、`finishOf` 兜底）；新人类轮起点清崩溃遗留；bg spawn 上下文不注入（不产备份）。
+- **定稿与查询**：`turn_backup` 事件（载荷 `files`/`additions`/`deletions`/`items[{path, additions, deletions, write_count, tool_names}]`；**备份 id = 事件 ID**）→ 清单落 `turn-backups/<id>/manifest.json`（逐路径首写前/末写后全文 + sha256 + hunk）。`Manager.TurnBackups(sid)`/`TurnFileChanges(sid, ids...)`（Review 的 hunk 数据源）。
+- **行级 diff**：新包 `internal/linediff`（Myers O(ND)+公共前后缀剥离，`MaxEdits=1000` 超限降级为多重集计数；统一 diff hunk 对位上游 structuredPatch `{oldStart, oldLines, newStart, newLines, lines[]}`）。
+- **预览/应用（文件级撤销）**：判定词表对位上游——`external_modified`（当前 sha256 对备份 after，文件缺失记 `missing`）/`file_read_failed`（含路径解析变化、目录真实路径变化、越界）/`unsupported_checkpoint`（前后内容未存）/`checkpoint_unreadable`（清单不可读逐条判，不拖垮整次预览）；`checkpoint_missing` 保留不产生；`canApply` 全有或全无。**应用比上游多一道空闲闸**（`StateEnded|StateError` 之外拒），应用时**重算计划**（不信任缓存的预览）、补偿日志先于第一次写落下、失败按日志逆序恢复（当前态已与日志一致的目标跳过——写失败的那个目标没被动过）、崩溃残留日志由下次进入备份面收拾；成功记 `turn_backup_reverted{ids}` 并标清单 `reverted`。
+- **shell 改动（扩展，默认关）**：`ShellDiff`——`run_command` 前后工作区 stat 差分只取路径 → 进摘要、回退时列 `bash_ignored`（上游该判定实际不可达）；挂载项目显式解析真身再扫（`WalkDir` 不进符号链接——整域快照「跳过符号链接」的先例不能照搬）；`MaxScanFiles`（缺省 20000）与 2 秒预算超界即放弃本次探测。与工具写交叉（不论先后）=`unsupported_checkpoint`（fail-closed）。
+- **保留策略**：`MaxTurns`（缺省 20）每次定稿后裁剪最旧；定稿/预览/应用/裁剪同一把会话域锁（在途应用不被裁剪打断）。
+
+### 修复
+
+- `linediff.Multiset` 增删计数符号（设计期原型后的单元测试抓出）；清单加载按请求 id 过滤时「找到即摘除」使过滤提前失效（多备份场景才暴露）——两处都在落地前修正，无已发布行为受影响。
+
+### 边界与登记差异
+
+- **子会话**：行/目录状态 `running` 恒 running（waiting/blocked 无产生面）；思考流不进子会话、助手文本按消息粒度；`subagent_message`/resume/`outputFile`/时长与 token 合计不做；stopControl 仅后台档（同步档的停止=停父轮）；`subagentType` 恒 `spawn`；子会话 model-io 不按子会话落（共享父 recorder）；工作流车道 actor 会话不进 subagents 目录。**观察项**：全量转发档 `EmitEvents` + `Topology` 会截掉拓扑子代理消息（含转回 supervisor 的一对调用）——既有行为、无测试覆盖、einox-work 未用拓扑，本版不改。
+- **逐轮备份**：覆盖面比上游宽（`apply_patch`/`delete_file` 产生备份、bash 改动经 stat 差分进摘要）；目录整删/符号链接删除/二进制/超限文件不可回退；改名按「删旧+建新」两路径；无 Reapply；后台续跑的命令改动与 `background=true` 立即返回的任务不追踪；挂起超时/忽略提问的轮同样定稿；同路径多笔写按净差异存；`Fork` 不随行清单（工作区不随行，分叉体事件流里的 `turn_backup` 指向空清单）。**非项目会话的工作区一轮一清**——轮末文件已不在，逐轮回退对项目会话与 Keep 子区有意义。
+
+### 验证
+
+- 子会话缝：`engine/subsession_test.go` 14 件 + `session/subagent_test.go` 5 件——同步/后台端到端与冷读、**并行同步派发不串**（回声子模型，`-count=60 -race`）、仅记录面零落穿（golden）、两开关同开、usage 不因记录面上卷、拓扑差分（开关开/关的父历史与事件序逐项一致）、取消/父轮取消/失败/重启 lost、父删时后台在跑、级联删除、列表与检索排除、TTL 随父、开关关零变化（`SessionListItem` 普通会话 JSON 无 `kind` 键）。
+- 逐轮备份缝：`engine/turnbackup_test.go` 15 件——跨审批挂起/续流单份备份、三工具、停止/超时定稿、wipe 后 missing、六判定、失败补偿、残留日志收拾、保留裁剪、shell 差分四序与超界、路径篡改、清单不可读、二进制/超限、开关关零变化；`internal/linediff` 5 件。
+- 全量门 `go build ./... && go vet ./... && go test -race -count=1 ./...` 四跑全绿（两缝各两跑）；linux/windows 交叉编译过；gofmt 干净。
+
 ## v0.10.0（2026-12-07）
 
 自 v0.9.1（2026-12-07）以来 3 个提交（含 CHANGELOG 一笔）、15 文件 +4069/−23。版本主线：**MCP 多 server 装配面（`einoext.NewMCPFaces`——einox-work D14 基座缝）与生命周期钩子缝（`engine.Options.LifecycleHooks`——einox-work D10 基座缝）**。纯 additive、nil/零值即零行为变化：legacy `NewExtTools*` 路径（单 server、`mcp_<tool>` 命名、包级缓存）行为与命名零变化（仅补 nil-face 守卫）；`Options.LifecycleHooks` 为 nil 时引擎行为与 v0.9.1 一致；`contract`/`workflow` 零改动。机制与内容分离：连接/缓存/状态机/生命周期触点/续行决策在基座，配置落盘、信任判定、执行器、审批口径、UI 投影全在应用（设计件 `findings/2026-12-07-mcp-faces-design.md`、`findings/2026-12-07-lifecycle-hooks-design.md`，仓规不入分发）。
