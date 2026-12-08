@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -1137,10 +1136,13 @@ func (m *Manager) briefOf(s *session.Session) SessionBrief {
 	// 环境段素材（B2.1）：工作区相对路径（side 共享父工作区）+ 标题（异步
 	// 生成时序不稳——已存在才带，不等待）；todo 水位需 session 域快照面，
 	// 后续增强
-	wsRoot := m.Opt.WorkspaceRoot(s.Owner, m.wsSID(s))
-	if rel, err := filepath.Rel(wsRoot, m.workspaceOf(s)); err == nil {
-		b.WorkspaceRel = filepath.ToSlash(rel)
-	}
+	// WorkspaceRel 恒 "."(工作区根对自身)。刻意不经 workspaceOf:工作区是惰性
+	// 创建的(首次落盘才建目录),概要计算不是落盘点——settleTurn 里本函数在
+	// wipeWorkspace **之后**被 turnEnd(D10 OnTurnEnd 载荷)调用,经 workspaceOf
+	// 会把刚清掉的工作区目录重建回来(每次自然收束留一个空壳 workspaces/<sid>/;
+	// 晚到的建目录写还会与调用方的目录清理相撞)。需要目录的调用方(工具面)
+	// 自行经 workspaceOf 创建。
+	b.WorkspaceRel = "."
 	b.Title = s.TitleOf()
 	return b
 }
