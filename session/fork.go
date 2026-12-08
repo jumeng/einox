@@ -246,22 +246,35 @@ func (r *Registry) Side(owner, sid string) *Session {
 	return ns
 }
 
-// SidesOf 主会话的辅助对话清单（内存 + 盘面扫——UI 寻址与级联删除共用；
-// Store 无子树枚举面，os 直扫是 copySpill/Sweep 同先例）。
+// SidesOf 主会话的辅助对话清单（UI 寻址与级联删除共用）。按种类过滤——子
+// 会话同样带 ParentSID，不过滤即被当成辅助对话列出/操作（D12）。
 func (r *Registry) SidesOf(owner, sid string) []string {
-	var out []string
-	seen := map[string]bool{}
+	sides, _ := r.derivedOf(owner, sid)
+	return sides
+}
+
+// derivedOf 主会话的派生会话清单：side 辅助对话与 subagent 子会话按种类分列
+// （内存 + 盘面扫——Store 无子树枚举面，os 直扫是 copySpill/Sweep 同先例；
+// SidesOf 与 Registry.Delete 的级联删除共用一次扫描）。
+func (r *Registry) derivedOf(owner, sid string) (sides, children []string) {
+	seenSide, seenChild := map[string]bool{}, map[string]bool{}
 	r.mu.Lock()
 	for id, s := range r.sessions {
-		if s.Owner == owner && s.parentSID == sid && !seen[id] {
-			out = append(out, id)
-			seen[id] = true
+		if s.Owner != owner || s.parentSID != sid {
+			continue
 		}
+		if s.kind == KindSubagent {
+			children = append(children, id)
+			seenChild[id] = true
+			continue
+		}
+		sides = append(sides, id)
+		seenSide[id] = true
 	}
 	r.mu.Unlock()
 	if entries, err := os.ReadDir(filepath.Join(r.st.UserTreeDir(owner), "sessions")); err == nil {
 		for _, e := range entries {
-			if !e.IsDir() || seen[e.Name()] {
+			if !e.IsDir() || seenSide[e.Name()] || seenChild[e.Name()] {
 				continue
 			}
 			data, ok := r.st.ReadUserTreeFile(owner, path.Join("sessions", e.Name(), "session.json"))
@@ -270,18 +283,27 @@ func (r *Registry) SidesOf(owner, sid string) []string {
 			}
 			var probe struct {
 				ParentSID string `json:"parent_sid"`
+				Kind      string `json:"kind"`
 			}
-			if json.Unmarshal(data, &probe) == nil && probe.ParentSID == sid {
-				out = append(out, e.Name())
+			if json.Unmarshal(data, &probe) != nil || probe.ParentSID != sid {
+				continue
 			}
+			if probe.Kind == KindSubagent {
+				children = append(children, e.Name())
+				seenChild[e.Name()] = true
+				continue
+			}
+			sides = append(sides, e.Name())
+			seenSide[e.Name()] = true
 		}
 	}
-	sort.Strings(out)
-	return out
+	sort.Strings(sides)
+	sort.Strings(children)
+	return sides, children
 }
 
-// deleteSide 单个辅助对话删除（级联专用；不触工作区——side 无自有工作区，
-// 共享父域随父删除整清）。
+// deleteSide 单个派生会话删除（级联专用；不触工作区——side/子会话无自有
+// 工作区，共享父域随父删除整清）。
 func (r *Registry) deleteSide(owner, sid string) {
 	r.mu.Lock()
 	s, ok := r.sessions[sid]

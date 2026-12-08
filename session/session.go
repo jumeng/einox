@@ -4,6 +4,11 @@
 // 自有传输管线渲染）。存储经 Store 接口注入——数据面（唯一文件写入器）在应用。
 //
 // 状态：running | pending_approval | ended | error。
+//
+// 会话种类（KindOf；落盘键 kind，omitempty——普通会话与存量 side 零字节增量）：
+// 普通会话（顶层任务）/ side 辅助对话（ParentSID 非空、无 kind——存量记录
+// 按此判别）/ subagent 子会话（D12：spawn 派发的只读记录面，ParentSID 指父）。
+
 package session
 
 import (
@@ -94,7 +99,8 @@ type Session struct {
 	// 非 human 轮，dsh goal-round authority 对位）。不落盘（同 turnHumanInput
 	// 降级：跨进程重启挂起轮零值 false，该轮内 complete 回退需 direct-human）。
 	turnGoalRound bool
-	parentSID     string    // 辅助对话父会话（空 = 普通会话；构造后不变——工作区/spill 共享父域的寻址键）
+	parentSID     string    // 派生会话父会话（空 = 普通会话；构造后不变——工作区/spill 共享父域的寻址键）
+	kind          string    // 会话种类（仅 subagent 落值；空 + parentSID 非空 = side。构造后不变——判别走 KindOf）
 	StartedAt     time.Time `json:"started_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 	Events        []Event   `json:"events"`
@@ -724,8 +730,27 @@ func (s *Session) HistoryLen() int {
 	return len(s.history)
 }
 
-// ParentOf 父会话 SID（辅助对话；空 = 普通会话）。构造后不变，无锁直读。
+// ParentOf 父会话 SID（派生会话——辅助对话/子会话；空 = 普通会话）。构造后
+// 不变，无锁直读。
 func (s *Session) ParentOf() string { return s.parentSID }
+
+// 会话种类封闭词表（KindOf 取值；落盘键 kind 只写 subagent——side 存量
+// 记录无 kind，按「parentSID 非空」判别，普通会话零字节增量）。
+const (
+	KindSide     = "side"     // 辅助对话（Registry.Side）
+	KindSubagent = "subagent" // 子代理子会话（Registry.CreateChild——只读记录面）
+)
+
+// KindOf 会话种类（空 = 普通顶层会话）。构造后不变，无锁直读。
+func (s *Session) KindOf() string {
+	if s.kind != "" {
+		return s.kind
+	}
+	if s.parentSID != "" {
+		return KindSide // 存量 side 记录（无 kind）与 Side 构造路径同判
+	}
+	return ""
+}
 
 // BeginRun 执行抢占（原子：态检查 + 翻 running + 模式置换一步完成）——
 // 任务后台化后同一会话防并发双执行体的闸门（api 层 POST /api/chat 启动前

@@ -57,6 +57,25 @@ func (r *Registry) Create(owner, task, mode string, model contract.UserPrefs) *S
 	return s
 }
 
+// CreateChild 子代理子会话专用构造路径（D12；engine 的派发点调用——应用不经
+// 此面建会话）：kind=subagent、ParentSID=父、**不继承历史**（只读记录面——
+// 子代理对话经标准契约事件记入，永不经 Run 驱动）、与 side 同享父工作区/外置
+// 域（寻址键 = ParentSID）。不触发 Create 的清道夫（派发是父轮内的高频动作，
+// 逐次全盘扫盘既无必要也会把「父会话仍在、子会话自身久未更新」的记录误判
+// 过期）。状态由调用方置 running。title = 任务首行（子代理行标题）。
+func (r *Registry) CreateChild(owner, parentSID, title string, model contract.UserPrefs) *Session {
+	s := &Session{
+		SID: newSID(), Owner: owner, Task: strutil.Truncate(title, 16), Title: strutil.Truncate(title, 80),
+		State: StateEnded, Mode: model.Mode, Model: model,
+		StartedAt: time.Now(), UpdatedAt: time.Now(), stoppedCh: make(chan struct{}),
+		parentSID: parentSID, kind: KindSubagent,
+	}
+	r.mu.Lock()
+	r.sessions[s.SID] = s
+	r.mu.Unlock()
+	return s
+}
+
 // Get 取会话（仅内存——运行态必在内存；历史会话经 Detail 读盘）。
 func (r *Registry) Get(sid string) (*Session, bool) {
 	r.mu.Lock()
@@ -95,10 +114,15 @@ func (r *Registry) Delete(owner, sid string) {
 	// 外的挂载收口〔如缓存仓 worktree 元数据〕归应用自理）
 	_ = os.RemoveAll(filepath.Join(r.st.UserTreeDir(owner), "workspaces", sid))
 	_ = os.RemoveAll(filepath.Join(r.st.TmpDir(), "workspaces", owner, sid)) // 旧布局兜底
-	// 级联删辅助对话（ZCode 语义：主任务删除即辅助对话永久关闭）。side 无
-	// 自有工作区（共享父域），只清记录树。
-	for _, sideID := range r.SidesOf(owner, sid) {
+	// 级联删派生会话（ZCode 语义：主任务删除即辅助对话永久关闭；子会话是
+	// 父流的派生记录面，同删）。side 无自有工作区（共享父域），子会话同；
+	// 只清记录树。
+	sides, children := r.derivedOf(owner, sid)
+	for _, sideID := range sides {
 		r.deleteSide(owner, sideID)
+	}
+	for _, childID := range children {
+		r.deleteSide(owner, childID)
 	}
 }
 
@@ -120,7 +144,8 @@ type sessionRecord struct {
 	ImgOffloads []contract.ImageOffloadItem `json:"img_offloads,omitempty"`
 	// Goal 持久完成目标（C4——同位继承；nil = 无目标）。
 	Goal          *contract.Goal         `json:"goal,omitempty"`
-	ParentSID     string                 `json:"parent_sid,omitempty"` // 辅助对话父会话（空 = 普通会话）
+	ParentSID     string                 `json:"parent_sid,omitempty"` // 派生会话父会话（空 = 普通会话）
+	Kind          string                 `json:"kind,omitempty"`       // 会话种类（仅 subagent 落值；side 存量按 parent_sid 判别——普通会话零字节增量）
 	StartedAt     time.Time              `json:"started_at"`
 	UpdatedAt     time.Time              `json:"updated_at"`
 	Events        []Event                `json:"events"`
@@ -214,6 +239,7 @@ func recordOf(s *Session) sessionRecord {
 		ImgOffloads: append([]contract.ImageOffloadItem(nil), s.imgOffloads...),
 		Goal:        goalCopyOf(s.goal), // C4 目标快照（副本——落盘面与域态不共享指针）
 		ParentSID:   s.parentSID,
+		Kind:        s.kind,
 		StartedAt:   s.StartedAt, UpdatedAt: s.UpdatedAt,
 		Events:       append([]Event(nil), s.Events...),
 		Summary:      s.summary,
@@ -348,6 +374,10 @@ type SessionListItem struct {
 	StartedAt string `json:"started_at"`
 	UpdatedAt string `json:"updated_at"` // 最新活动时间（列表展示与排序键）
 	Summary   string `json:"summary"`
+	// Kind / ParentSID 派生会话种类与父会话（D12；普通会话两键俱省——wire 零
+	// 增量）。子会话不进列表（引擎的子会话查询面寻址），此处只会出现 side。
+	Kind      string `json:"kind,omitempty"`
+	ParentSID string `json:"parent_sid,omitempty"`
 }
 
 // activityTs 活动时间（排序/展示键；零值回退发起时间）。
@@ -379,8 +409,8 @@ func (r *Registry) listOwner(owner, ql string) []SessionListItem {
 
 	r.mu.Lock()
 	for _, s := range r.sessions {
-		if s.Owner != owner {
-			continue
+		if s.Owner != owner || s.kind == KindSubagent {
+			continue // 子会话不是顶层任务（D12：经父流 subagent_spawned 事件寻址）
 		}
 		seen[s.SID] = true
 		s.mu.Lock()
@@ -394,6 +424,7 @@ func (r *Registry) listOwner(owner, ql string) []SessionListItem {
 			Title:     titleOrTaskLocked(s),
 			StartedAt: s.StartedAt.UTC().Format(time.RFC3339),
 			UpdatedAt: ts.UTC().Format(time.RFC3339), Summary: s.summary,
+			Kind: s.KindOf(), ParentSID: s.parentSID,
 		}, ts})
 		s.mu.Unlock()
 	}
@@ -421,12 +452,16 @@ func (r *Registry) listOwner(owner, ql string) []SessionListItem {
 			}
 			rec = full.diskItem
 		}
+		if rec.Kind == KindSubagent {
+			continue // 子会话不进列表（同内存分支）
+		}
 		ts := activityTs(rec.UpdatedAt, rec.StartedAt)
 		out = append(out, entry{SessionListItem{
 			SID: rec.SID, Owner: rec.Owner, State: rec.State,
 			Title:     titleOrTaskStr(rec.Title, rec.Task),
 			StartedAt: rec.StartedAt.UTC().Format(time.RFC3339),
 			UpdatedAt: ts.UTC().Format(time.RFC3339), Summary: rec.Summary,
+			Kind: diskKindOf(rec.Kind, rec.ParentSID), ParentSID: rec.ParentSID,
 		}, ts})
 	}
 
@@ -518,7 +553,7 @@ func (r *Registry) Reattach(owner, sid string) *Session {
 		StartedAt: rec.StartedAt, UpdatedAt: rec.UpdatedAt,
 		Events:  append([]Event(nil), rec.Events...),
 		summary: rec.Summary, fileChanges: rec.FileChanges, stoppedCh: make(chan struct{}),
-		lastUsedModel: rec.LastUsedModel, parentSID: rec.ParentSID,
+		lastUsedModel: rec.LastUsedModel, parentSID: rec.ParentSID, kind: rec.Kind,
 		lastInstruction: rec.LastInstruction, anchorInstruction: rec.AnchorInstruction,
 		imgOffloads:  append([]contract.ImageOffloadItem(nil), rec.ImgOffloads...), // C3 粘性选择集续接（索引惰性重建）
 		goal:         goalCopyOf(rec.Goal),                                         // C4 目标续接（快照副本——与域内副本纪律一致）
@@ -596,9 +631,23 @@ type diskItem struct {
 	Task      string    `json:"task"`
 	Title     string    `json:"title"`
 	State     string    `json:"state"`
+	Kind      string    `json:"kind,omitempty"`
+	ParentSID string    `json:"parent_sid,omitempty"`
 	StartedAt time.Time `json:"started_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Summary   string    `json:"summary"`
+}
+
+// diskKindOf 盘面记录的会话种类（与 Session.KindOf 同判：无 kind 且
+// parent_sid 非空 = 存量 side）。
+func diskKindOf(kind, parentSID string) string {
+	if kind != "" {
+		return kind
+	}
+	if parentSID != "" {
+		return KindSide
+	}
+	return ""
 }
 
 // diskSearchItem 搜索路径盘上解析：diskItem + events 轻扫（只取 user_message 文本）。
@@ -699,6 +748,9 @@ func (r *Registry) listAll(ql string) []SessionListItem {
 
 	r.mu.Lock()
 	for _, s := range r.sessions {
+		if s.kind == KindSubagent {
+			continue // 子会话不进 admin 全量（不是顶层任务，不占 listAllCap）
+		}
 		seen[s.SID] = true
 		s.mu.Lock()
 		if ql != "" && !sessionMatchQ(s, ql) {
@@ -711,6 +763,7 @@ func (r *Registry) listAll(ql string) []SessionListItem {
 			Title:     titleOrTaskLocked(s),
 			StartedAt: s.StartedAt.UTC().Format(time.RFC3339),
 			UpdatedAt: ts.UTC().Format(time.RFC3339), Summary: s.summary,
+			Kind: s.KindOf(), ParentSID: s.parentSID,
 		}, ts})
 		s.mu.Unlock()
 	}
@@ -737,12 +790,16 @@ func (r *Registry) listAll(ql string) []SessionListItem {
 				}
 				rec = full.diskItem
 			}
+			if rec.Kind == KindSubagent {
+				continue // 子会话不进 admin 全量（同内存分支）
+			}
 			ts := activityTs(rec.UpdatedAt, rec.StartedAt)
 			out = append(out, entry{SessionListItem{
 				SID: rec.SID, Owner: rec.Owner, State: rec.State,
 				Title:     titleOrTaskStr(rec.Title, rec.Task),
 				StartedAt: rec.StartedAt.UTC().Format(time.RFC3339),
 				UpdatedAt: ts.UTC().Format(time.RFC3339), Summary: rec.Summary,
+				Kind: diskKindOf(rec.Kind, rec.ParentSID), ParentSID: rec.ParentSID,
 			}, ts})
 		}
 	}
@@ -773,6 +830,13 @@ func (r *Registry) RecoverInterrupted() int {
 		for _, sid := range r.st.ListUserTreeSessions(op) {
 			rec, ok := readSessionRecord(r.st, op, sid)
 			if !ok || rec.SID == "" {
+				continue
+			}
+			if rec.Kind == KindSubagent {
+				// 子会话跳过（D12）：它没有执行体可「中断」——在跑的子代理随
+				// 进程消亡是 lost（父流无 stopped + 本进程不在册，查询面合成），
+				// 翻 error 会让子会话面板多一张「进程中断」卡且 lost 永远推不出。
+				// 盘面保持 running；Reattach 的 running→ended 归一管内存视图。
 				continue
 			}
 			rel := path.Join("sessions", sid, "session.json")

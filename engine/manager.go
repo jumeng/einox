@@ -51,9 +51,12 @@ type SessionBrief struct {
 	Effort string
 	Owner  string // 会话归属用户
 	SID    string // 会话标识
-	// ParentSID 辅助对话父会话（空 = 普通会话——应用可据此调 Instruction/
-	// 工具面/skill 目录；side 共享父工作区与外置域，见 wsSID）。
+	// ParentSID 派生会话父会话（空 = 普通会话——应用可据此调 Instruction/
+	// 工具面/skill 目录；side/子会话共享父工作区与外置域，见 wsSID）。
 	ParentSID string
+	// Kind 会话种类（"" 普通顶层会话 | "side" 辅助对话 | "subagent" 子代理子会话
+	// ——D12；brief 只对经 Run 驱动的会话求值，子会话不经 Run，实际只会见前两种）。
+	Kind string
 	// T6 当轮说话人（空 = 单用户零变化）：应用装配面可见——按人裁剪
 	// Instruction/工具面/审批判定（机制与内容分离：身份只透传，策略归应用）。
 	TurnSpeakerID   string
@@ -315,6 +318,11 @@ type Manager struct {
 	// recorderOf 单点；条目随 Manager 生命周期——量级 = 会话数）。
 	recMu sync.Mutex
 	recs  map[string]llm.ModelRecorder
+
+	// 子会话记录域（D12）：父 SID → 子代理名 → 派发句柄（在册 = 本进程在跑；
+	// 定稿即摘）。childMu 是叶子锁——持锁段内不触会话锁/IO。
+	childMu  sync.Mutex
+	children map[string]map[string]*childRun
 }
 
 // NewManager 构造（reg = 会话注册表；opt 必填项：Providers/Instruction/
@@ -453,6 +461,7 @@ func (m *Manager) beginTurn(ctx context.Context, s *session.Session, fn emitFn) 
 	return runCtx, func() {
 		cancel()
 		s.EndRun(run)
+		m.flushChildren(s) // D12：同步档子会话收尾兜底（泵已返回——未定稿的此刻定稿）
 	}
 }
 
@@ -983,8 +992,11 @@ func (m *Manager) assemble(ctx context.Context, s *session.Session) (*adk.ChatMo
 		tc := adk.ToolsConfig{ToolsNodeConfig: compose.ToolsNodeConfig{
 			Tools: face, UnknownToolsHandler: newUnknownToolHandler(known, dyn),
 		}}
-		if m.Opt.SubAgents != nil && m.Opt.SubAgents.EmitEvents {
-			tc.EmitInternalEvents = true // H8-2 全量转发档：子代理内部事件 → 父流（泵翻译 EvSubAgent）
+		if m.Opt.SubAgents != nil && m.subInternalOn() {
+			// H8-2 全量转发档（EmitEvents）/ D12 子会话记录面（ChildSessions——同步
+			// 档靠父泵采流，转发闸必须同开）：子代理内部事件 → 父事件流。泵的消费闸
+			// 随之开启（转发闸开了消费闸不开 = 子事件落穿父主流 / 父历史）。
+			tc.EmitInternalEvents = true
 		}
 		agConf.ToolsConfig = tc
 	}
@@ -1098,7 +1110,7 @@ func (m *Manager) imageCapableOf(s *session.Session) bool {
 func (m *Manager) briefOf(s *session.Session) SessionBrief {
 	ms := s.ModelSnapshot() // 持锁快照（PUT settings 随时写并发）
 	b := SessionBrief{Mode: s.ModePublic(), Model: ms.Model, Effort: ms.Effort,
-		Owner: s.Owner, SID: s.SID, ParentSID: s.ParentOf()}
+		Owner: s.Owner, SID: s.SID, ParentSID: s.ParentOf(), Kind: s.KindOf()}
 	if a := s.TurnActorOf(); a != nil { // T6 当轮说话人（空 = 零变化）
 		b.TurnSpeakerID, b.TurnSpeakerName = a.ID, a.Name
 	}

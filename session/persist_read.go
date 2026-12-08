@@ -20,7 +20,9 @@ import (
 )
 
 // ListPersistedRecent 最近的 n 个持久会话 sid（按 session.json 修改时间降序；
-// 无记录文件或不可读的目录跳过）。n ≤0 返回空。
+// 无记录文件或不可读的目录跳过）。n ≤0 返回空。子会话不列（D12：子代理
+// 过程不是「历史会话」，进检索面既污染结果也挤占扫描额度）——自新往旧取够
+// n 个非子会话为止。
 func ListPersistedRecent(st Store, owner string, n int) []string {
 	if n <= 0 {
 		return nil
@@ -49,9 +51,18 @@ func ListPersistedRecent(st Store, owner string, n int) []string {
 		if len(out) >= n {
 			break
 		}
+		if isChildRecord(st, owner, e.sid) {
+			continue
+		}
 		out = append(out, e.sid)
 	}
 	return out
+}
+
+// isChildRecord 盘面记录是否子会话（检索面排除用——只看顶层 kind 键）。
+func isChildRecord(st Store, owner, sid string) bool {
+	rec, ok := readSessionRecord(st, owner, sid)
+	return ok && rec.Kind == KindSubagent
 }
 
 // PersistedDigest 持久会话检索视图（轻字段 + 续聊历史——多模态在落盘时已
@@ -70,8 +81,8 @@ type PersistedDigest struct {
 // 检索面容忍缺页，调用方跳过即可）。
 func ReadPersisted(st Store, owner, sid string) (PersistedDigest, bool) {
 	rec, ok := readSessionRecord(st, owner, sid)
-	if !ok {
-		return PersistedDigest{}, false
+	if !ok || rec.Kind == KindSubagent {
+		return PersistedDigest{}, false // 缺页容忍同款：子会话不进检索面（深读同拒）
 	}
 	return PersistedDigest{
 		SID: rec.SID, Title: rec.Title, Task: rec.Task, Summary: rec.Summary,

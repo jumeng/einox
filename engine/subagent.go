@@ -44,6 +44,13 @@ type SubAgentsConfig struct {
 	// 折叠卡展开态消费；并行多 spawn 同名事件交错，per-invocation 归组为
 	// 升级位）。关 = 静默/折叠一行（spawn 的 EvToolCall/EvToolResult 即卡面）。
 	EmitEvents bool
+	// ChildSessions 子会话记录面（D12；nil = 关，今日行为逐字节不变）：开 =
+	// 每次 spawn 派发经 Registry 建一个子会话（kind=subagent，只读记录面），
+	// 子代理对话以标准契约事件记入、父流记 subagent_spawned / subagent_stopped。
+	// 与 EmitEvents 是两件可独立组合的事——同步档采流须把子代理内部事件放进
+	// 父事件流（两道闸随之开启），闸内两路各受各的门控：向父流转发 EvSubAgent
+	// 只看 EmitEvents，写子会话只看 ChildSessions。机制见 subsession.go。
+	ChildSessions *SubagentSessionsConfig
 	// Output 结构化回传（T8，nil = 自由文本结论零变化）：子代理面注入
 	// spawn_submit 工具，合法提交即收束，canonical JSON 回父。
 	Output *SpawnOutput
@@ -90,21 +97,45 @@ func (m *Manager) subEventsOn() bool {
 // last 非 nil 时记录末段 assistant 文本（覆盖式——后台泵取结论用，多轮
 // 工具循环只留最后一段；**本函数是流的唯一消费者**，关档路径改用
 // recordLastText 自行排空——流不可双读）。
-func (m *Manager) emitSubAgent(s *session.Session, fn emitFn, agent string, calls map[string]string, v *adk.TypedMessageVariant[*schema.Message], spawnID string, last *string) {
+// child 非 nil（ChildSessions 开且本次派发已建子会话）= 写子会话：text 消息
+// 粒度整段、tool_call 完整入参、tool_result 全文——复用既有契约载荷的字段名
+// 承载全量文本（ArgsDigest / Preview 在子会话里不是摘要，语义复用）。child
+// 与向父流转发互不影响：后者只看 EmitEvents（usage 上卷同门——父流用量口径
+// 不因记录面而变）。
+func (m *Manager) emitSubAgent(s *session.Session, fn emitFn, agent string, calls map[string]string, v *adk.TypedMessageVariant[*schema.Message], spawnID string, last *string, child *session.Session) {
+	forward := m.subEventsOn()
 	switch v.Role {
 	case schema.Tool:
 		content, callID := drainToolVariant(v)
-		ok, _, _ := mid.ToolResultDigest(content) // 失败信封/非零 exit → 红（与主流 ToolResult 同判定）
-		m.emit(s, fn, contract.EvSubAgent, contract.SubAgentEvent{
-			SpawnID: spawnID, Agent: agent, Kind: "tool_result", Tool: calls[callID],
-			Text: strutil.Truncate(content, 200), OK: ok,
-		})
+		ok, digest, _ := mid.ToolResultDigest(content) // 失败信封/非零 exit → 红（与主流 ToolResult 同判定）
+		tool := calls[callID]
+		if child != nil {
+			var cr struct {
+				Counts string `json:"counts"`
+				Verb   string `json:"verb"`
+			}
+			_ = json.Unmarshal([]byte(content), &cr) // B4 信封提取（主流 handleOutput 同款）
+			child.Record(contract.EvToolResult, contract.ToolResult{CallID: callID, OK: ok, Digest: digest, Preview: content, Counts: cr.Counts, Verb: cr.Verb})
+			m.reg.Persist(child) // 工具边界落盘（主流同律：崩溃不丢已完工具轮）
+		}
+		if forward {
+			m.emit(s, fn, contract.EvSubAgent, contract.SubAgentEvent{
+				SpawnID: spawnID, Agent: agent, Kind: "tool_result", Tool: tool,
+				Text: strutil.Truncate(content, 200), OK: ok,
+			})
+		}
 	case schema.Assistant:
 		emitText := func(t string) {
-			if t != "" {
-				if last != nil {
-					*last = t // 末段覆盖（结论=最后一段非空 assistant 文本）
-				}
+			if t == "" {
+				return
+			}
+			if last != nil {
+				*last = t // 末段覆盖（结论=最后一段非空 assistant 文本）
+			}
+			if child != nil {
+				child.Record(contract.EvTextDelta, contract.Delta{Delta: t})
+			}
+			if forward {
 				m.emit(s, fn, contract.EvSubAgent, contract.SubAgentEvent{SpawnID: spawnID, Agent: agent, Kind: "text", Text: t})
 			}
 		}
@@ -113,10 +144,15 @@ func (m *Manager) emitSubAgent(s *session.Session, fn emitFn, agent string, call
 				return // 流式碎片（Index 无 ID）
 			}
 			calls[tc.ID] = tc.Function.Name // 配对表：后续 tool_result 回填工具名
-			m.emit(s, fn, contract.EvSubAgent, contract.SubAgentEvent{
-				SpawnID: spawnID, Agent: agent, Kind: "tool_call", Tool: tc.Function.Name,
-				Args: mid.ArgsDigest(tc.Function.Arguments),
-			})
+			if child != nil {
+				child.Record(contract.EvToolCall, contract.ToolCall{CallID: tc.ID, Tool: tc.Function.Name, ArgsDigest: tc.Function.Arguments})
+			}
+			if forward {
+				m.emit(s, fn, contract.EvSubAgent, contract.SubAgentEvent{
+					SpawnID: spawnID, Agent: agent, Kind: "tool_call", Tool: tc.Function.Name,
+					Args: mid.ArgsDigest(tc.Function.Arguments),
+				})
+			}
 		}
 		if v.IsStreaming && v.MessageStream != nil {
 			var text strings.Builder
@@ -134,7 +170,7 @@ func (m *Manager) emitSubAgent(s *session.Session, fn emitFn, agent string, call
 				if chunk == nil {
 					continue
 				}
-				if chunk.ResponseMeta != nil && spawnID != "" { // B2：子面用量上卷——限后台派生（有 SpawnID 归组）；同步转发无调用标识，无标记 usage 会污染主面口径，不上卷
+				if chunk.ResponseMeta != nil && forward && spawnID != "" { // B2：子面用量上卷——只随父流转发（EmitEvents）；限后台派生（有 SpawnID 归组）；同步转发无调用标识，无标记 usage 会污染主面口径，不上卷
 					m.emitUsage(s, fn, chunk.ResponseMeta.Usage, ctxEstimates{}, spawnID)
 				}
 				text.WriteString(chunk.Content)
@@ -148,7 +184,7 @@ func (m *Manager) emitSubAgent(s *session.Session, fn emitFn, agent string, call
 		if v.Message == nil {
 			return
 		}
-		if v.Message.ResponseMeta != nil && spawnID != "" { // B2：非流式分支，同限后台派生
+		if v.Message.ResponseMeta != nil && forward && spawnID != "" { // B2：非流式分支，同限后台派生（只随父流转发）
 			m.emitUsage(s, fn, v.Message.ResponseMeta.Usage, ctxEstimates{}, spawnID)
 		}
 		emitText(v.Message.Content)
@@ -270,8 +306,12 @@ func (m *Manager) newSpawnTool(ctx context.Context, s *session.Session, cfg *Sub
 	// 拒绝回喂不挂起，hitl fail-closed；白名单/提示词/模型/reduction 全共享）
 	window := windowOf(subSpec)
 	buildSub := func(bctx context.Context, mode string) (*adk.ChatModelAgent, error) {
+		name := spawnToolName
+		if run := childRunOf(bctx); run != nil {
+			name = run.name // 子会话记录面：每次派发唯一的名 = 父泵采流点的路由键（只影响内部事件的 AgentName，父面工具名不变）
+		}
 		conf := &adk.ChatModelAgentConfig{
-			Name:             spawnToolName,
+			Name:             name,
 			Description:      spawnDesc,
 			Instruction:      instruction,
 			Model:            subCM,
@@ -331,7 +371,31 @@ func (m *Manager) newSpawnTool(ctx context.Context, s *session.Session, cfg *Sub
 		reg := m.spawnReg(s, cfg.MaxConcurrent)
 		inner = &throttledSpawn{inner: exec, sem: reg.sem}
 	}
-	return &bgSpawnTool{m: m, s: s, cfg: cfg, inner: inner, buildSub: buildSub}, nil
+	bg := &bgSpawnTool{m: m, s: s, cfg: cfg, inner: inner, buildSub: buildSub}
+	if cfg.ChildSessions != nil {
+		return &childSessionTool{b: bg}, nil // 同步档子会话记录包装（D12；后台档在 start 内建记录）
+	}
+	return bg, nil
+}
+
+// childSessionTool 同步档子会话记录包装（D12；仅 ChildSessions 开启时套在
+// bgSpawnTool 外——Info 透传，父模型见的工具名不变）：同步派发起点建子会话、
+// ctx 带句柄信号（子代理构造处取路由名）、返回时写结论。定稿不在本处——
+// 父泵可能仍在消费本次派发的转发事件（subsession.go 单写者不变量）。
+type childSessionTool struct{ b *bgSpawnTool }
+
+func (c *childSessionTool) Info(ctx context.Context) (*schema.ToolInfo, error) {
+	return c.b.Info(ctx)
+}
+
+func (c *childSessionTool) InvokableRun(ctx context.Context, args string, opts ...tool.Option) (string, error) {
+	ctx2, run := ctx, (*childRun)(nil)
+	if !isBgArgs(args) {
+		ctx2, run = c.b.m.beginChild(ctx, c.b.s, "", args, false, compose.GetToolCallID(ctx))
+	}
+	out, err := c.b.InvokableRun(ctx2, args, opts...)
+	c.b.m.endChild(run, syncChildOutcome(out, err))
+	return out, err
 }
 
 // perCallAgentTool 同步 spawn 执行体：每调用新建子 agent 再包 agent_tool

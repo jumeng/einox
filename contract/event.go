@@ -47,6 +47,8 @@ const (
 	EvImageOffload      = "image_offload"
 	EvTransportRetry    = "transport_retry"
 	EvGoalChange        = "goal_change"
+	EvSubagentSpawned   = "subagent_spawned"
+	EvSubagentStopped   = "subagent_stopped"
 )
 
 // Event 已发事件（回放/订阅的统一载体；Data 为下方载荷类型之一或 map）。
@@ -129,6 +131,36 @@ type SubAgentEvent struct {
 // Delta 文本/思考增量。
 type Delta struct {
 	Delta string `json:"delta"`
+}
+
+// SubagentSpawned / SubagentStopped 子代理运行的生命周期事件（D12 子会话记录
+// 面：记进**父**会话流——子代理子会话目录的权威回放源；只受
+// SubAgents.ChildSessions 门控，与 EvSubAgent 全量转发档无关）。字段名对位
+// 上游同名事件；status 用归一后的词表（上游原词 completed|failed|stopped|
+// killed——completed→completed、error/max_tokens→failed、取消→cancelled）。
+// lost 不落流：进程重启时仍在跑的运行没有终态事实，查询面按「已派发、无
+// stopped、本进程不在册」合成。AgentID = 会话域 spawn 短键（sp<N>，重启归零
+// 会撞号）；ExecutionID = 进程域前缀 + 短键——重启前后必不同，是 stopControl
+// 等寻址的身份依据。ParentToolCallID = 父工具调用 id（spawn 的 tool_call 事件
+// call_id——行配对键；空 = 未经工具节点调用）。
+type SubagentSpawned struct {
+	ChildSessionID   string `json:"child_session_id"`
+	AgentID          string `json:"agent_id"`
+	ExecutionID      string `json:"execution_id"`
+	AgentType        string `json:"agent_type"` // spawn
+	Title            string `json:"title"`      // 任务首行
+	Prompt           string `json:"prompt,omitempty"`
+	Background       bool   `json:"background,omitempty"`
+	ParentToolCallID string `json:"parent_tool_call_id,omitempty"`
+}
+
+type SubagentStopped struct {
+	ChildSessionID string `json:"child_session_id"`
+	AgentID        string `json:"agent_id"`
+	ExecutionID    string `json:"execution_id"`
+	Status         string `json:"status"` // completed | failed | cancelled
+	Error          string `json:"error,omitempty"`
+	Partial        string `json:"partial,omitempty"` // failed/cancelled 附带：终止前最后一段输出摘要
 }
 
 // ToolCall 工具调用卡片。

@@ -297,17 +297,27 @@ func (m *Manager) pump(ctx context.Context, s *session.Session, iter *adk.AsyncI
 				return m.suspendTurn(s, acc, appID, timeoutAt, "approval")
 			}
 		}
-		// H8-2 全量转发档：子代理内部事件（AgentName 非空 = 子 agent——父
-		// agent 除 supervisor 形态外不命名，spawn 与拓扑子 agent 均在内；
-		// supervisorMainName 是主 agent 本体（transfer 转回寻址用），排除后
-		// 其输出仍走父主流/父历史；ToolsConfig.EmitInternalEvents 开启时
-		// agent_tool 转发到父流）翻译为 EvSubAgent 只读流——不进父上下文/
-		// 主流（官方注释实证：转发件不入父 runSession；非空名一并拦截，堵
-		// 拓扑子事件落穿误入父历史）。
-		if m.subEventsOn() && ev.AgentName != "" && ev.AgentName != supervisorMainName &&
-			ev.Action == nil && ev.Output != nil && ev.Output.MessageOutput != nil {
-			m.emitSubAgent(s, fn, ev.AgentName, subCalls, ev.Output.MessageOutput, "", nil)
-			continue
+		// 子代理内部事件的消费闸（H8-2 全量转发档 / D12 子会话记录面）：父 agent
+		// 除 supervisor 形态外不命名，AgentName 非空 = 子 agent；supervisorMainName
+		// 是主 agent 本体（transfer 转回寻址用），排除后其输出仍走父主流 / 父历史。
+		// 拦截谓词 = agent_tool 的转发谓词（非中断事件都转发——带 Exit 类 Action
+		// 的工具事件也在内），两处口径一致才无漏网：转发进来的 spawn 子事件落到
+		// 下方 handleOutput 即进父主流 / 父历史（以子代理的 callID 入史，下轮回传
+		// 即 400）。闸的开启分两档：
+		//   - EmitEvents：一律消费（既有行为不变）；
+		//   - 仅 ChildSessions：只消费路由得到的 spawn 子代理事件（每次派发一个
+		//     唯一子代理名，见 subsession.go）。拓扑子代理（supervisor / deep 的
+		//     成员）的输出本就是父运行共享状态的一部分，记录面不得改变它们既有的
+		//     主流 / 父历史路径。
+		// 闸内两路各受各的门控（emitSubAgent）：向父流转发 EvSubAgent 看 EmitEvents，
+		// 写子会话只看 ChildSessions。
+		if ev.AgentName != "" && ev.AgentName != supervisorMainName &&
+			(ev.Action == nil || ev.Action.Interrupted == nil) && ev.Output != nil && ev.Output.MessageOutput != nil {
+			run := m.childByAgent(s.SID, ev.AgentName)
+			if m.subEventsOn() || run != nil {
+				m.emitSubAgent(s, fn, ev.AgentName, subCalls, ev.Output.MessageOutput, "", nil, run.childOf())
+				continue
+			}
 		}
 		if ev.Output == nil || ev.Output.MessageOutput == nil {
 			continue
@@ -433,7 +443,10 @@ func (m *Manager) handleOutput(s *session.Session, fn emitFn, acc *runAccum, v *
 		_ = json.Unmarshal([]byte(content), &cr) // B4 信封提取（无键的工具零值省略）
 		m.emit(s, fn, contract.EvToolResult, contract.ToolResult{CallID: callID, OK: ok, Digest: digest, Preview: preview, Counts: cr.Counts, Verb: cr.Verb})
 		acc.addToolResult(callID, content) // 入史：assistant(tool_calls) 须紧跟 tool 结果，缺失回传即 400
-		m.reg.Persist(s)                   // 工具边界节流落盘（C2）：轮内崩溃不丢已完工具轮——频率有界（工具调用数）、单文件全量格式不变
+		if m.childSessionsOn() {           // D12：本次调用是同步 spawn 且已出结论 → 父泵已消费完其全部转发事件，子会话此刻定稿
+			m.settleChildByCall(s, callID)
+		}
+		m.reg.Persist(s) // 工具边界节流落盘（C2）：轮内崩溃不丢已完工具轮——频率有界（工具调用数）、单文件全量格式不变
 		return outContinue, nil
 
 	case schema.Assistant:

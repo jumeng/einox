@@ -151,7 +151,10 @@ func NewSweeper(st Store, reg *Registry) *Sweeper {
 
 // RunOnce 扫一轮：各用户 sessions/ 下超期（按活动时间 UpdatedAt，7 天无活动）
 // 目录整删 + 内存幽灵摘除（内存活跃会话跳过——7 天 TTL 不可能与运行中会话
-// 相交，防御性判断）。
+// 相交，防御性判断）。子会话（kind=subagent）**随父不随己**（D12）：父记录
+// 仍在即跳过（子会话短命、UpdatedAt 停在收束时刻——按己扫会在父会话还活着
+// 时把它独立清掉，父流的 subagent_spawned 指向空记录）；父过期时随父整删；
+// 父记录已不在的孤儿按己 TTL 回收。
 func (s *Sweeper) RunOnce(now time.Time) int {
 	removed := 0
 	for _, op := range s.st.ListUsers() { // 直扫用户域（含已移除成员的历史目录）
@@ -168,14 +171,23 @@ func (s *Sweeper) RunOnce(now time.Time) int {
 			}
 			var rec struct {
 				UpdatedAt time.Time `json:"updated_at"`
+				Kind      string    `json:"kind"`
+				ParentSID string    `json:"parent_sid"`
 			}
 			if json.Unmarshal(data, &rec) != nil {
 				continue
 			}
+			isChild := rec.Kind == KindSubagent
+			if isChild {
+				if _, err := os.Stat(filepath.Join(s.st.UserTreeDir(op), "sessions", rec.ParentSID, "session.json")); err == nil {
+					continue // 随父：父记录仍在即不动
+				}
+			}
 			ts := rec.UpdatedAt
 			if ts.IsZero() || now.Sub(ts) > SessionTTLVar {
 				_ = s.st.RemoveUserTree(op, "sessions/"+sid)
-				// 过期会话的工作区一并清（同 Registry.Delete 清理链）
+				// 过期会话的工作区一并清（同 Registry.Delete 清理链；子会话无自有
+				// 工作区——共享父域，RemoveAll 空跑）
 				_ = os.RemoveAll(filepath.Join(s.st.UserTreeDir(op), "workspaces", sid))
 				_ = os.RemoveAll(filepath.Join(s.st.TmpDir(), "workspaces", op, sid)) // 旧布局兜底
 				// 内存幽灵一并摘除（非活跃态——活跃的已在上方 continue 保留）
@@ -183,8 +195,49 @@ func (s *Sweeper) RunOnce(now time.Time) int {
 				delete(s.reg.sessions, sid)
 				s.reg.mu.Unlock()
 				removed++
+				if !isChild {
+					removed += s.sweepChildren(op, data)
+				}
 			}
 		}
 	}
 	return removed
+}
+
+// sweepChildren 过期父会话的子会话随删（父流 subagent_spawned 事件携带的
+// child_session_id 即子会话清单——同一份盘面数据二次解析，不另扫全盘）。
+func (s *Sweeper) sweepChildren(op string, parent []byte) int {
+	var rec struct {
+		Events []struct {
+			Event string `json:"event"`
+			Data  struct {
+				ChildSessionID string `json:"child_session_id"`
+			} `json:"data"`
+		} `json:"events"`
+	}
+	if json.Unmarshal(parent, &rec) != nil {
+		return 0
+	}
+	n := 0
+	for _, ev := range rec.Events {
+		cid := ev.Data.ChildSessionID
+		if ev.Event != "subagent_spawned" || cid == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(s.st.UserTreeDir(op), "sessions", cid)); err != nil {
+			continue
+		}
+		_ = s.st.RemoveUserTree(op, "sessions/"+cid)
+		s.reg.mu.Lock()
+		child, ok := s.reg.sessions[cid]
+		if ok {
+			delete(s.reg.sessions, cid)
+		}
+		s.reg.mu.Unlock()
+		if ok {
+			child.Stop()
+		}
+		n++
+	}
+	return n
 }

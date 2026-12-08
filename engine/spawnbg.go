@@ -25,6 +25,7 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/components/tool"
+	"github.com/cloudwego/eino/compose"
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/jumeng/einox/contract"
@@ -181,6 +182,7 @@ func (m *Manager) DropSpawnReg(sid string) {
 	m.bgMu.Lock()
 	delete(m.bg, sid)
 	m.bgMu.Unlock()
+	m.dropChildren(sid) // 子会话记录面同点回收（D12）
 }
 
 // bgSpawnTool spawn 双语义外层（W-2）：background 参数分叉——true 走后台
@@ -196,10 +198,7 @@ type bgSpawnTool struct {
 func (b *bgSpawnTool) Info(ctx context.Context) (*schema.ToolInfo, error) { return b.inner.Info(ctx) }
 
 func (b *bgSpawnTool) InvokableRun(ctx context.Context, args string, opts ...tool.Option) (string, error) {
-	var in struct {
-		Background bool `json:"background"`
-	}
-	if json.Unmarshal([]byte(args), &in) == nil && in.Background {
+	if isBgArgs(args) {
 		return b.start(ctx, args)
 	}
 	// 同步档：ctx 恒注入收束信号（partial 捕获供失败信封——captureModel 写，
@@ -257,6 +256,14 @@ func rewriteSyncExhaustion(out string) string {
 	return string(bv)
 }
 
+// isBgArgs 入参是否后台派发（background:true；解析失败 = 同步）。
+func isBgArgs(args string) bool {
+	var in struct {
+		Background bool `json:"background"`
+	}
+	return json.Unmarshal([]byte(args), &in) == nil && in.Background
+}
+
 // start 后台派生入口：预检 → 注册 → go 执行体（额度获取在 goroutine 内）
 // → 即回 agentId。失败一律 errFeed JSON 回喂（与同步路径 spawnFailFeed 同
 // 语义——工具 error 会终止父回合，预检失败是子任务失败不是父运行失败）。
@@ -289,7 +296,9 @@ func (b *bgSpawnTool) start(ctx context.Context, args string) (string, error) {
 	reg.add(id, cancel)
 
 	task := spawnTaskOf(args)
-	go b.m.runSpawnBG(bgCtx, b.s, reg, id, task, args, b.buildSub)
+	// 子会话记录面（D12；开关关 = ctx 原样、run nil）：短键即注册表刚分配的 id。
+	bgCtx, run := b.m.beginChild(bgCtx, b.s, id, args, true, compose.GetToolCallID(ctx))
+	go b.m.runSpawnBG(bgCtx, b.s, reg, id, task, args, b.buildSub, run)
 
 	out, _ := json.Marshal(map[string]any{"agentId": id, "spawn_id": id, "status": "background"})
 	return string(out), nil
@@ -318,12 +327,12 @@ func spawnTaskOf(args string) string {
 // 保留额由 bgGate 保证）。在后台 goroutine 内排队（start 即回语义——服务器
 // 首跑实证：工具调用内排队会阻塞父回合且同轮双后台环死锁）；取消 = 排队的
 // 合法出口（failed 终态封口、不通知）。false = 已收尾（取消），调用方即返。
-func (m *Manager) acquireBG(ctx context.Context, s *session.Session, reg *bgRegistry, id, task string) bool {
+func (m *Manager) acquireBG(ctx context.Context, s *session.Session, reg *bgRegistry, id, task string, run *childRun) bool {
 	if reg.bgGate != nil {
 		select {
 		case reg.bgGate <- struct{}{}:
 		case <-ctx.Done():
-			m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理已停止（等待并发额度时取消）：%w", context.Canceled), false)
+			m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理已停止（等待并发额度时取消）：%w", context.Canceled), false, run)
 			return false
 		}
 	}
@@ -334,23 +343,25 @@ func (m *Manager) acquireBG(ctx context.Context, s *session.Session, reg *bgRegi
 			if reg.bgGate != nil {
 				<-reg.bgGate
 			}
-			m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理已停止（等待并发额度时取消）：%w", context.Canceled), false)
+			m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理已停止（等待并发额度时取消）：%w", context.Canceled), false, run)
 			return false
 		}
 	}
 	return true
 }
 
-func (m *Manager) runSpawnBG(ctx context.Context, s *session.Session, reg *bgRegistry, id, task, args string, buildSub func(context.Context, string) (*adk.ChatModelAgent, error)) {
-	if !m.acquireBG(ctx, s, reg, id, task) {
+func (m *Manager) runSpawnBG(ctx context.Context, s *session.Session, reg *bgRegistry, id, task, args string, buildSub func(context.Context, string) (*adk.ChatModelAgent, error), run *childRun) {
+	if !m.acquireBG(ctx, s, reg, id, task, run) {
 		return
 	}
 	// defer 链（对照审查 A-1/A-2）：recover → failed 收尾；注销注册表；释放
-	// 额度（取消≠释放，收尾完成才释放——dsh stopping 语义）。
+	// 额度（取消≠释放，收尾完成才释放——dsh stopping 语义）；子会话兜底定稿
+	// （静默收线分支未经 finishSpawnBG——已定稿 no-op）。
 	defer func() {
 		if r := recover(); r != nil {
-			m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理 panic：%v", r), true)
+			m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理 panic：%v", r), true, run)
 		}
+		m.abandonChild(run)
 		reg.remove(id)
 		if reg.sem != nil {
 			<-reg.sem
@@ -362,7 +373,7 @@ func (m *Manager) runSpawnBG(ctx context.Context, s *session.Session, reg *bgReg
 
 	sub, err := buildSub(ctx, "bg")
 	if err != nil {
-		m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理构造失败：%w", err), true)
+		m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理构造失败：%w", err), true, run)
 		return
 	}
 	runner := adk.NewRunner(ctx, adk.RunnerConfig{Agent: sub, EnableStreaming: true})
@@ -385,7 +396,7 @@ func (m *Manager) runSpawnBG(ctx context.Context, s *session.Session, reg *bgReg
 				// 停止=全停的取消（会话活着）：发 failed 终态封口前端卡与
 				// watch 保活，但**不通知注入**——用户刚按停止，再唤醒=把中断
 				// 洗成模型请求（自审 A3）
-				m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理已停止（会话停止/删除）：%w", context.Canceled), false)
+				m.finishSpawnBG(s, id, task, "", "", fmt.Errorf("后台子代理已停止（会话停止/删除）：%w", context.Canceled), false, run)
 				return
 			}
 			// 原始错误 %w 保留身份（StopReason 映射依据：取消→aborted、轮次
@@ -396,28 +407,28 @@ func (m *Manager) runSpawnBG(ctx context.Context, s *session.Session, reg *bgReg
 			//（dsh 形态锚 §2.3-③）。
 			if sig := concludeSignalOf(ctx); sig != nil {
 				if v, done := sig.result(); done {
-					m.finishSpawnBG(s, id, task, string(v), "", nil, true)
+					m.finishSpawnBG(s, id, task, string(v), "", nil, true, run)
 					return
 				}
 				if errors.Is(unwrapRetryExhausted(ev.Err), adk.ErrExceedMaxIterations) {
-					m.finishSpawnBG(s, id, task, "", lastText, errors.New("结构化结论自纠耗尽（轮次预算内未提交合法结论）"), true)
+					m.finishSpawnBG(s, id, task, "", lastText, errors.New("结构化结论自纠耗尽（轮次预算内未提交合法结论）"), true, run)
 					return
 				}
 			}
 			m.finishSpawnBG(s, id, task, "", lastText, fmt.Errorf("后台子代理执行失败（%s）：%w",
-				strutil.Truncate(llm.Classify(unwrapRetryExhausted(ev.Err)).Message, 120), unwrapRetryExhausted(ev.Err)), true)
+				strutil.Truncate(llm.Classify(unwrapRetryExhausted(ev.Err)).Message, 120), unwrapRetryExhausted(ev.Err)), true, run)
 			return
 		}
 		if ev.Action != nil && ev.Action.Interrupted != nil {
 			// 防御路径（正常白名单下无审批/提问面）：后台无人决议——failed 收尾
-			m.finishSpawnBG(s, id, task, "", lastText, errors.New("子代理请求人工交互（审批/提问），后台不可用——请调整白名单或改用同步 spawn"), true)
+			m.finishSpawnBG(s, id, task, "", lastText, errors.New("子代理请求人工交互（审批/提问），后台不可用——请调整白名单或改用同步 spawn"), true, run)
 			return
 		}
 		if ev.Output != nil && ev.Output.MessageOutput != nil {
 			// 流的唯一消费者：开档 emitSubAgent（顺带记末段结论）；关档
 			// recordLastText 自行排空——MessageStream 不可双读
-			if m.subEventsOn() {
-				m.emitSubAgent(s, noopEmit, spawnToolName, calls, ev.Output.MessageOutput, id, &lastText)
+			if m.subInternalOn() { // 全量转发档 或 子会话记录面（D12：两道闸的共同开启条件——只开一半即落穿）
+				m.emitSubAgent(s, noopEmit, spawnToolName, calls, ev.Output.MessageOutput, id, &lastText, run.childOf())
 			} else {
 				recordLastText(ev.Output.MessageOutput, &lastText)
 			}
@@ -431,13 +442,13 @@ func (m *Manager) runSpawnBG(ctx context.Context, s *session.Session, reg *bgReg
 	// 未提交 → failed + stop_reason=error + Partial（半成品可判补做/放弃）。
 	if sig := concludeSignalOf(ctx); sig != nil {
 		if v, ok := sig.result(); ok {
-			m.finishSpawnBG(s, id, task, string(v), "", nil, true)
+			m.finishSpawnBG(s, id, task, string(v), "", nil, true, run)
 			return
 		}
-		m.finishSpawnBG(s, id, task, "", lastText, errors.New(spawnErrNoSubmit), true)
+		m.finishSpawnBG(s, id, task, "", lastText, errors.New(spawnErrNoSubmit), true, run)
 		return
 	}
-	m.finishSpawnBG(s, id, task, lastText, "", nil, true)
+	m.finishSpawnBG(s, id, task, lastText, "", nil, true, run)
 }
 
 // recordLastText 末段 assistant 文本累积（覆盖式——多轮工具循环的中间段
@@ -501,7 +512,7 @@ func (m *Manager) offloadConclusion(s *session.Session, id, text string) string 
 // partial = 终止前最后一段 assistant 输出（失败信封附带——父模型拿到
 // 半成品可判断补做还是放弃；同步档经 captureModel 同语义供给，见
 // spawnFailFeed）。
-func (m *Manager) finishSpawnBG(s *session.Session, id, task, conclusion, partial string, failure error, notify bool) {
+func (m *Manager) finishSpawnBG(s *session.Session, id, task, conclusion, partial string, failure error, notify bool, run *childRun) {
 	if s.Stopped() {
 		return // 已删除：磁盘零残留
 	}
@@ -525,6 +536,7 @@ func (m *Manager) finishSpawnBG(s *session.Session, id, task, conclusion, partia
 		StopReason: spawnStopReason(failure),
 		Partial:    partial,
 	})
+	m.endChild(run, bgChildOutcome(failure, partial)) // 子会话定稿 + 父流 subagent_stopped（D12；通知之前——观察者先见终态）
 
 	if !notify || s.Stopped() { // 终态事件后删除竞态：注入无意义
 		return
