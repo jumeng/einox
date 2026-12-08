@@ -668,7 +668,7 @@ type deleteIn struct {
 	Recursive bool   `json:"recursive"` // 目录整删须显式
 }
 
-func (h *helper) deleteFile(_ context.Context, in deleteIn) (map[string]any, error) {
+func (h *helper) deleteFile(ctx context.Context, in deleteIn) (map[string]any, error) {
 	for _, d := range h.protect {
 		if tools.PathBlocked(in.Path, []string{d}) {
 			return fail("路径位于写保护区 " + d + " 内，拒绝删除：" + in.Path)
@@ -685,8 +685,19 @@ func (h *helper) deleteFile(_ context.Context, in deleteIn) (map[string]any, err
 	if st.IsDir() && !in.Recursive {
 		return fail("是目录：" + in.Path + "——目录删除须 recursive=true（整目录移除，审批可见）")
 	}
+	// D2 逐轮备份：常规文件删除前留全文（目录整删不备份——回退模型严格逐
+	// 文件；符号链接同理）
+	var before []byte
+	if st.Mode().IsRegular() {
+		before, _ = os.ReadFile(full)
+	}
 	if err := os.RemoveAll(full); err != nil {
 		return fail("删除失败：" + err.Error())
+	}
+	if st.Mode().IsRegular() {
+		if rep := contract.WriteReporterOf(ctx); rep != nil {
+			rep.Write(contract.WriteReport{Path: in.Path, Abs: full, Tool: "delete_file", ExistedBefore: true, Before: string(before), Deleted: true})
+		}
 	}
 	return map[string]any{"ok": true, "deleted": in.Path, "was_dir": st.IsDir()}, nil
 }

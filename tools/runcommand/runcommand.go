@@ -323,6 +323,11 @@ func run(ctx context.Context, root string, sb *sandbox.Policy, sp sandbox.Provid
 	if err != nil {
 		return fail(err.Error()) // require 姿态 fail-closed——不降级不裸跑
 	}
+	// D2 逐轮备份：命令前后工作区 stat 差分（上报器未注入 / 未开探测 = nil）
+	var scope contract.ShellScope
+	if rep := contract.WriteReporterOf(ctx); rep != nil {
+		scope = rep.Shell()
+	}
 	start := time.Now()
 	bt := &bgTask{cmd: cmdLine, start: start, sandboxed: sandboxed}
 	cmd.Stdout = bt
@@ -347,6 +352,9 @@ func run(ctx context.Context, root string, sb *sandbox.Policy, sp sandbox.Provid
 	defer timer.Stop()
 	select {
 	case <-done:
+		if scope != nil {
+			scope.End()
+		}
 		bt.mu.Lock()
 		out := append([]byte(nil), bt.buf.Bytes()...)
 		state := bt.state
@@ -373,6 +381,9 @@ func run(ctx context.Context, root string, sb *sandbox.Policy, sp sandbox.Provid
 		}
 		return res, nil
 	case <-timer.C:
+		if scope != nil {
+			scope.End() // 转后台：差分截至此刻（后台续跑的改动不追踪）
+		}
 		// 自动转后台：收编任务表（容量/淘汰同 startBackground 既有律）
 		id, aerr := adoptTask(bt)
 		if aerr != nil {

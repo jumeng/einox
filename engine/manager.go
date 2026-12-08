@@ -281,6 +281,12 @@ type Options struct {
 	// 自定义渠道长在业务仓）——同 llm 供应商「内置目录 + 自定义」两层
 	// 模式，见 docs/04。
 	Channels []ChannelConfig
+	// TurnBackup 逐轮变更自动备份（D2，nil = 零变化）：写工具经 ctx 上报每笔
+	// 成功写的前后映像 → 逐笔落进会话域待定稿区 → 轮收束定稿（turn_backup
+	// 事件）→ TurnBackups / TurnFileChanges / RewindPreview / ApplyRewind。
+	// 机制归基座，策略（保留轮数 / 单文件上限 / shell 探测）归应用。语义
+	// 全貌见 turnbackup.go。
+	TurnBackup *TurnBackupConfig
 }
 
 // TurnEndSummary 轮收尾交接载荷（session_end 事件同源 + 会话身份）。
@@ -323,6 +329,10 @@ type Manager struct {
 	// 定稿即摘）。childMu 是叶子锁——持锁段内不触会话锁/IO。
 	childMu  sync.Mutex
 	children map[string]map[string]*childRun
+
+	// 逐轮备份域（D2）：会话域备份面（待定稿 / 清单 / 撤销互斥）。开关关恒空。
+	tbMu sync.Mutex
+	tbs  map[string]*turnBackup
 }
 
 // NewManager 构造（reg = 会话注册表；opt 必填项：Providers/Instruction/
@@ -436,6 +446,9 @@ func (m *Manager) finishOf(s *session.Session) func(string) {
 		if s.Stopped() {
 			return
 		}
+		if state != session.StatePendingApproval {
+			m.finalizeTurnBackup(s) // D2 兜底：一切终态翻转点都定稿（常规路径已在事件之前定稿，此处 no-op）
+		}
 		s.SetState(state)
 		m.reg.Persist(s)
 	}
@@ -454,6 +467,9 @@ func (m *Manager) beginTurn(ctx context.Context, s *session.Session, fn emitFn) 
 	runCtx = contract.WithOperator(runCtx, m.operatorOf(s))
 	runCtx = contract.WithChangeRecorder(runCtx, s.RecordFileChange)
 	runCtx = contract.WithImageInput(runCtx, m.imageCapableOf(s))
+	if tb := m.turnBackupOf(s); tb != nil {
+		runCtx = contract.WithWriteReporter(runCtx, tb) // D2：写工具经 ctx 上报（关 = 不注入，零变化）
+	}
 	runCtx = withEmitFn(runCtx, fn)
 	runCtx = llm.WithImageOffloadSink(runCtx, imgOffloadSink{s: s}) // C3 驱逐决策粘滞+落流（子面/摘要面不注入＝零变化）
 	// 本轮执行体登记（取消口 + 通道身份）——收尾按身份摘
@@ -505,6 +521,9 @@ func (m *Manager) Run(ctx context.Context, s *session.Session, userMsg string, a
 	s.SetTurnGoalRound(goalRound)
 	if humanInput && m.Opt.LifecycleHooks != nil {
 		s.ResetHookContinuations() // D10：人类输入开新轮——Stop 钩子续行计数清零（系统注入的续行轮自身不清）
+	}
+	if humanInput {
+		m.discardStaleTurnBackup(s) // D2：新人类轮起点——上一轮崩溃遗留的待定稿不并入本轮
 	}
 	for _, q := range queued { // 翻「已注入」回执：steer_queued/notify_queued 已建条目，翻态而非补建 user_message（回放不重复）；Kind 非空条目独立事件名（审计区分系统注入与用户输入——notify/goal 同通道，payload Kind 区分）
 		if q.Kind != "" {
@@ -727,6 +746,7 @@ func (m *Manager) settleTurn(ctx context.Context, s *session.Session, acc *runAc
 	if s.Stopped() || endState == session.StatePendingApproval || endState == "" {
 		return // 挂起/静默收线：轮次未完或无产出
 	}
+	m.finalizeTurnBackup(s)      // D2：轮收束定稿（先记 turn_backup 再记 session_end——同属本轮；挂起体到不了这里）
 	firstTurn := s.TurnFirstOf() // Run 入口的锚定值（挂起段入史不污染——U-1）
 	turnUser := s.TurnUserMsgOf()
 	// 收尾顺序：session_end 先记录（与回放一致）→ 历史追加 → 终态落盘 →

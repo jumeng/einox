@@ -16,6 +16,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/jumeng/einox/contract"
 	"github.com/jumeng/einox/internal/strutil"
 	"github.com/jumeng/einox/tools"
 )
@@ -78,7 +79,7 @@ type editIn struct {
 	ReplaceAll bool   `json:"replace_all"`
 }
 
-func (h *helper) editFile(_ context.Context, in editIn) (map[string]any, error) {
+func (h *helper) editFile(ctx context.Context, in editIn) (map[string]any, error) {
 	for _, d := range h.protect {
 		if tools.PathBlocked(in.FilePath, []string{d}) {
 			return fail("路径位于写保护区 " + d + " 内，拒绝编辑：" + in.FilePath)
@@ -103,6 +104,7 @@ func (h *helper) editFile(_ context.Context, in editIn) (map[string]any, error) 
 		if nst, err := os.Stat(full); err == nil {
 			h.state.Record(full, ReadStamp{MtimeMS: nst.ModTime().UnixMilli(), Size: nst.Size()})
 		}
+		reportWrite(ctx, in.FilePath, full, false, "", in.NewString) // D2 逐轮备份：新建 = 前映像不存在
 		return map[string]any{"ok": true, "path": in.FilePath, "created": true, "chars": len([]rune(in.NewString))}, nil
 	}
 	if st.IsDir() {
@@ -164,10 +166,18 @@ func (h *helper) editFile(_ context.Context, in editIn) (map[string]any, error) 
 	if nst, err := os.Stat(full); err == nil {
 		h.state.Record(full, ReadStamp{MtimeMS: nst.ModTime().UnixMilli(), Size: nst.Size()})
 	}
+	reportWrite(ctx, in.FilePath, full, true, string(raw), out) // D2 逐轮备份：改 = 写前原文对写后全文
 	return map[string]any{
 		"ok": true, "path": in.FilePath,
 		"replaced": len(wins), "match": matcherName, "lines": len(res),
 	}, nil
+}
+
+// reportWrite 写工具上报（D2 逐轮备份的采集面；ctx 无上报器 = 零变化）。
+func reportWrite(ctx context.Context, rel, full string, existed bool, before, after string) {
+	if rep := contract.WriteReporterOf(ctx); rep != nil {
+		rep.Write(contract.WriteReport{Path: rel, Abs: full, Tool: "edit_file", ExistedBefore: existed, Before: before, After: after})
+	}
 }
 
 // win 命中窗口（0 基行号，含端点）。

@@ -97,6 +97,7 @@ func (m *Manager) expirePending(s *session.Session, appID, kind string) {
 	if !ok {
 		return // 已决议/决议已到达（Resume 将消费）
 	}
+	m.finalizeTurnBackup(s) // D2：挂起到点即轮终——挂起前已发生的写由此次定稿（先于超时事件）
 	if kind == "ask" {
 		// 提问超时：不作答即分支取消（Resume 时 Decision 为 nil → fail-closed）
 		s.Record(contract.EvAskTimeout, map[string]string{"ask_id": appID, "reason": "提问超时未作答"})
@@ -228,6 +229,7 @@ func (m *Manager) IgnoreAsk(s *session.Session) {
 			Content: string(env),
 		})
 	}
+	m.finalizeTurnBackup(s) // D2：忽略提问即轮终（先于事件）
 	s.Record(contract.EvAskIgnored, map[string]string{"ask_id": id, "reason": "用户忽略，未作答"})
 	m.finishOf(s)(session.StateEnded)
 }

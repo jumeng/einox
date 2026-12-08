@@ -461,30 +461,28 @@ type FileResult struct {
 // Apply 应用补丁到 root 工作区（事务性：解析与计算全部成功才落盘）。
 // 返回逐文件摘要。
 func Apply(root string, ops []FileOp) ([]FileResult, error) {
-	return applyOps(root, ops, false, nil)
+	return applyOps(root, ops, false, nil, nil)
 }
 
 // ApplyMounts 带挂载区放行的应用（WorkspaceMounts 装配缝;nil=与 Apply 同义）。
 func ApplyMounts(root string, ops []FileOp, mounts []string) ([]FileResult, error) {
-	return applyOps(root, ops, false, mounts)
+	return applyOps(root, ops, false, mounts, nil)
 }
 
 // ApplyDry 预检形态（C6）：解析/定位/冲突计算全跑、落盘段跳过——dry-run
 // 参数的消费面（补丁可应用性预验，模型自纠回路省一轮写审批）。
 func ApplyDry(root string, ops []FileOp) ([]FileResult, error) {
-	return applyOps(root, ops, true, nil)
+	return applyOps(root, ops, true, nil, nil)
 }
 
 func applyDry(root string, ops []FileOp, mounts []string) ([]FileResult, error) {
-	return applyOps(root, ops, true, mounts)
+	return applyOps(root, ops, true, mounts, nil)
 }
 
-func applyOps(root string, ops []FileOp, dry bool, mounts []string) ([]FileResult, error) {
-	type staged struct {
-		op      FileOp
-		content string
-	}
-	var writes []staged
+// rep = 写上报口（D2 逐轮备份；nil = 不上报）——落盘段全部成功后逐文件上报
+// 前后映像（事务回滚的内部留底即数据源；失败 / 回滚的写不进备份）。
+func applyOps(root string, ops []FileOp, dry bool, mounts []string, rep contract.WriteReporter) ([]FileResult, error) {
+	var writes []stagedWrite
 	var deletes []FileOp
 	var results []FileResult
 
@@ -498,7 +496,7 @@ func applyOps(root string, ops []FileOp, dry bool, mounts []string) ([]FileResul
 			if _, err := os.Lstat(full); err == nil {
 				return nil, fmt.Errorf("文件已存在（Add File 拒绝覆盖）：%s", op.Path)
 			}
-			writes = append(writes, staged{op, strings.Join(op.Contents, "\n") + "\n"})
+			writes = append(writes, stagedWrite{op, strings.Join(op.Contents, "\n") + "\n"})
 			results = append(results, FileResult{Path: op.Path, Action: "added", Added: len(op.Contents)})
 		case KindDelete:
 			st, err := os.Lstat(full)
@@ -542,7 +540,7 @@ func applyOps(root string, ops []FileOp, dry bool, mounts []string) ([]FileResul
 				action = "renamed"
 				deletes = append(deletes, FileOp{Kind: KindDelete, Path: op.Path})
 			}
-			writes = append(writes, staged{FileOp{Kind: KindUpdate, Path: path}, content})
+			writes = append(writes, stagedWrite{FileOp{Kind: KindUpdate, Path: path}, content})
 			added, removed := diffCount(original, splitLines(content))
 			results = append(results, FileResult{Path: path, Action: action, Added: added, Removed: removed})
 		}
@@ -608,7 +606,43 @@ func applyOps(root string, ops []FileOp, dry bool, mounts []string) ([]FileResul
 			return abort("删除失败（%s）：%w", d.Path, err)
 		}
 	}
+	reportApplied(rep, writes, appliedWrites, deletes, appliedDeletes, results)
 	return results, nil
+}
+
+// stagedWrite 预检通过、待落盘的单文件写入。
+type stagedWrite struct {
+	op      FileOp
+	content string
+}
+
+// reportApplied 成功落盘后逐文件上报（改名 = 删旧路径 + 建新路径两条）。
+// 空目录删除（isDir）不上报——回退模型严格逐文件。
+func reportApplied(rep contract.WriteReporter, writes []stagedWrite, appliedWrites []fileBackup, deletes []FileOp, appliedDeletes []fileBackup, results []FileResult) {
+	if rep == nil {
+		return
+	}
+	counts := map[string][2]int{}
+	for _, r := range results {
+		counts[r.Path] = [2]int{r.Added, r.Removed}
+	}
+	for i, w := range writes {
+		bk := appliedWrites[i]
+		if bk.isDir {
+			continue
+		}
+		c := counts[w.op.Path]
+		rep.Write(contract.WriteReport{Path: w.op.Path, Abs: bk.path, Tool: "apply_patch",
+			ExistedBefore: bk.existed, Before: string(bk.content), After: w.content, Added: c[0], Removed: c[1]})
+	}
+	for i, d := range deletes {
+		bk := appliedDeletes[i]
+		if bk.isDir {
+			continue
+		}
+		rep.Write(contract.WriteReport{Path: d.Path, Abs: bk.path, Tool: "apply_patch",
+			ExistedBefore: true, Before: string(bk.content), Deleted: true})
+	}
 }
 
 // fileBackup 单文件落盘/删除前留底（existed=false 为新建——回滚即删；
@@ -757,7 +791,7 @@ func NewTools(cfg Config) ([]contract.Tool, error) {
 	}
 	t, err := tools.InferTool("apply_patch",
 		"以 codex apply_patch 格式批量修改工作区文件（一次调用多文件 增/改/删/改名，事务性——任一失败全部不生效）。dry_run=true 仅预检（解析/定位/冲突计算，不落盘）。格式：*** Begin Patch 开头、*** End Patch 结尾；*** Add File: <相对路径> + 全部 + 行；*** Delete File: <路径>；*** Update File: <路径>（可跟 *** Move to: <新路径>）+ @@ 可选定位锚 + 上下文行(前缀空格)/删除行(-)/新增行(+)。改动处上下各带 3 行上下文；不够唯一定位时用 @@ 锚（可堆叠）。文件不存在/已存在/找不到上下文会整体失败并说明原因。",
-		func(_ context.Context, in patchIn) (map[string]any, error) {
+		func(ctx context.Context, in patchIn) (map[string]any, error) {
 			ops, err := Parse(in.Patch)
 			if err != nil {
 				return map[string]any{"ok": false, "error": "补丁解析失败：" + err.Error()}, nil
@@ -765,8 +799,12 @@ func NewTools(cfg Config) ([]contract.Tool, error) {
 			if p, dir := protectedTarget(ops, cfg.ProtectDirs); dir != "" {
 				return map[string]any{"ok": false, "error": "补丁未应用（整体回退）：" + p + " 位于写保护区 " + dir + " 内，禁止增改删——请在保护区外工作"}, nil
 			}
+			var rep contract.WriteReporter
+			if !in.DryRun {
+				rep = contract.WriteReporterOf(ctx) // D2：预检不落盘不上报
+			}
 			applier := func(r string, ops []FileOp) ([]FileResult, error) {
-				return applyOps(r, ops, in.DryRun, cfg.Mounts)
+				return applyOps(r, ops, in.DryRun, cfg.Mounts, rep)
 			}
 			results, err := applier(root, ops)
 			if err != nil {

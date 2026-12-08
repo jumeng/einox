@@ -354,6 +354,7 @@ func (m *Manager) interruptUnlessStopped(ctx context.Context, s *session.Session
 	if s.Stopped() {
 		return
 	}
+	m.finalizeTurnBackup(s) // D2：被中断的轮同样定稿（先于中断事件——同属本轮）
 	if s.TakeFlushMark() {
 		m.appendInterruptMarker(s)
 		m.emit(s, fn, contract.EvInterrupted, contract.InterruptOut{Message: "已打断当前任务，立即处理排队消息"})
