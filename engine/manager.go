@@ -854,9 +854,11 @@ func init() {
 }
 
 // newShapedModel 会话模型构造链（FindSpec → NewModel → Vision → HistoryShape
-// → SystemShape → Recording）——H1 出站整形口径（vision 图片引用解析/驱逐 +
+// → SystemShape → ToolCallID → Recording）——H1 出站整形口径（vision 图片引用解析/驱逐 +
 // reasoning 剥离 + N1-b system 归一）在主模型/子代理/摘要/拓扑子/降级链五面
-// 同一包装序：单一实现防漂移（曾五处各写）。what = 错误文案主体（「模型」
+// 同一包装序：单一实现防漂移（曾五处各写）。链上唯一改输出的一层是
+// ToolCallID（模型出口的调用 id 规范化；挂 Recording 之内——记录里的 id 与
+// 引擎实际用的一致）。what = 错误文案主体（「模型」
 // 「子代理模型」「摘要模型」…）；face = 记录面归属（批 B——llm.Face*；nil
 // 装配零行为变化）；effort 由调用方持快照传入（PUT settings 并发写——不裸读
 // s.Model）。spec 回传（assemble 的 NoToolCalls 能力门控消费；其余调用方忽略）。
@@ -872,6 +874,7 @@ func (m *Manager) newShapedModel(ctx context.Context, s *session.Session, key, e
 	cm = llm.NewVisionModel(cm, spec, m.Opt.ImageResolve)
 	cm = llm.NewHistoryShapeModel(cm, p.Kind)
 	cm = llm.NewSystemShapeModel(cm, spec.InHistorySystem)
+	cm = llm.NewToolCallIDModel(cm)
 	cm = m.recordModel(s, cm, identityOf(p, spec, effort), face)
 	return cm, spec, nil
 }

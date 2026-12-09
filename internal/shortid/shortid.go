@@ -5,7 +5,7 @@
 // session=队列，两者不在同一名空间）：
 //
 //	a = 审批（engine）  q = 提问（engine）/ 排队消息（session）  p = 计划（engine）
-//	s = 会话（session）  i = hitl 决议项
+//	s = 会话（session）  i = hitl 决议项  tc = 补生成的工具调用 id（llm 模型出口）
 package shortid
 
 import (

@@ -304,7 +304,7 @@ func (m *subCallOnceModel) Stream(ctx context.Context, in []*schema.Message, o .
 // spawnSubFixture 父派子的装配：父首调派发 spawn、其后收口；子模型 = 第 2 个
 // 构造的模型（assemble 里父模型先构造）；子面白名单只放 read_tool。返回的
 // 计数器 = read_tool 的执行次数。
-func spawnSubFixture(t *testing.T, sub *subCallOnceModel, mut func(*Options)) (*Manager, *session.Session, *int32) {
+func spawnSubFixture(t *testing.T, sub model.BaseModel[*schema.Message], mut func(*Options)) (*Manager, *session.Session, *int32) {
 	t.Helper()
 	var reads int32
 	rt := gateWriteTool(t, "read_tool", &reads)
