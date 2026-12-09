@@ -10,6 +10,8 @@ import (
 	"log"
 	"time"
 
+	"github.com/cloudwego/eino/compose"
+
 	"github.com/jumeng/einox/contract"
 )
 
@@ -38,6 +40,17 @@ type ToolHookCall struct {
 	Sess SessionBrief // 含 ParentSID——side 面可区分
 	Name string
 	Args json.RawMessage
+	// CallID 本次调用的 tool call id——与 EvToolCall / EvToolResult 的
+	// call_id 是同一个键，同一次调用在钩子与事件上靠它对得上。对位上游：四个
+	// 工具事件 stdin 的 toolCallId / tool_use_id（值 = 模型返回的 tool call id
+	// 原样透传）。
+	// 来源 = eino 工具节点：挂起续流的重放、重启后的 checkpoint 重放都是同
+	// 一次调用、同一个 id（见 hookedTool.Invoke）。
+	// 唯一性不由钩子面保证——跨消息、跨面（主面与子代理面同挂，Sess 都是父
+	// 身份）可能撞名，拿它做键要连 Sess。
+	// 空 = 没有调用 id 可取：不经工具节点（手工直接 Invoke、测试夹具），或
+	// 模型本身给了空调用 id。
+	CallID string
 }
 
 // ToolHookResult 工具结果观察载荷（Result 信封语义同 contract.Tool：
@@ -72,7 +85,11 @@ type hookedTool struct {
 }
 
 func (h *hookedTool) Invoke(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
-	c := ToolHookCall{Sess: h.sess, Name: h.name, Args: args}
+	// 调用 id 就地取自 ctx：工具节点调工具前已把它写进去（eino
+	// compose.GetToolCallID），适配层一路原样传到最内层；续流时注回恢复态的
+	// ctx 是原 ctx 的派生（einoext/adapt.go），值链不断——挂起前与重放拿到
+	// 同一个 id。Pre 拒绝时补发的 Post 用的是同一个 c，也带得到。
+	c := ToolHookCall{Sess: h.sess, Name: h.name, Args: args, CallID: compose.GetToolCallID(ctx)}
 	// 恢复流（本次调用是挂起后的重放）不跑 Pre——不变量：一次工具调用、Pre 只
 	// 跑一次。基座的挂起续流靠引擎重放工具节点：审批、提问等任何
 	// contract.Suspend 都转中断，Resume 时本调用带着恢复态从头再过一遍包装链
