@@ -14,7 +14,8 @@ import (
 )
 
 // ToolHooks 订阅式工具钩子（审计/准入零样板订阅口）。挂 wrapFace 最外层
-// （包装序 hitl → ToolWrap → Hooks → einoext）：Pre 先于审批决策触发、Post
+// （包装序 hitl → ToolWrap → Hooks → einoext）：Pre 先于审批决策触发（一次
+// 调用只触发一次——挂起续流的重放不重跑，见 hookedTool.Invoke）、Post
 // 收工具原始返回（reduction 外真值）与耗时——审批拒绝的调用也过钩子（Pre
 // 触发 ≠ 实际执行，Post 以拒绝信封为结果——审计完整）。主面与子代理面同挂
 // （wrapFace 共用）——子代理面（spawn/拓扑）的调用记在**父会话名下**
@@ -72,7 +73,21 @@ type hookedTool struct {
 
 func (h *hookedTool) Invoke(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 	c := ToolHookCall{Sess: h.sess, Name: h.name, Args: args}
-	if h.hooks.Pre != nil {
+	// 恢复流（本次调用是挂起后的重放）不跑 Pre——不变量：一次工具调用、Pre 只
+	// 跑一次。基座的挂起续流靠引擎重放工具节点：审批、提问等任何
+	// contract.Suspend 都转中断，Resume 时本调用带着恢复态从头再过一遍包装链
+	// （恢复态经 ctx 注回，见 contract.ResumeStateOf）。重放前 Pre 已在挂起之前
+	// 跑过，不跳即同一调用重复触发——用户 PreToolUse 对同一调用看到两次，按
+	// 调用计数的钩子（配额/审计）重复记账。对位上游 call-runner：PreToolUse →
+	// 审批（同一调用内等答复）→ handler，Pre 不重跑。
+	// 不判挂起种类：恢复态的具体类型归发起方（hitl 的 approvalState 等），
+	// engine 不该认识；不变量属于钩子面本身，对任何会挂起的工具成立。
+	// 不新增放宽分支：挂起前那次 Pre 的拒绝照常拦下调用（走不到挂起）。代价
+	// 是挂起期间变严的策略不在重放时重算（与上游「Pre 以调用时刻为准」同律）
+	// ——要「重放时刻重算」的门禁走 ToolWrap，那是它的时间语义（见
+	// TestToolWrapDenyAtReplayTime）。另：判定的是「重放」不是「Pre 跑过」，
+	// 挂起时未装 Hooks、续流时才装的存量调用 Pre 一次都不跑。
+	if _, resumed := contract.ResumeStateOf(ctx); !resumed && h.hooks.Pre != nil {
 		if err := safePreHook(h.hooks.Pre, c); err != nil {
 			res := denyEnvelope(err)
 			h.firePost(c, ToolHookResult{Result: res})
