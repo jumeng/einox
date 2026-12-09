@@ -270,28 +270,58 @@ func (m *Manager) RearmPendingTimer(s *session.Session) {
 	m.startApprovalTimer(s, id, due, kind)
 }
 
-// approvalCardsOf 从中断事件提取全部审批卡（H4-2 合并决议：一轮并行写调用
-// 中断聚合为一个 InterruptInfo 多 InterruptContexts——逐上下文收卡，泵侧
-// 一卡 N 项发事件；适配层把 Suspend.Info 直传为中断 info，工具中断经
-// ToolsNode 包装为 Composite——info 在根因 InterruptCtx 上，顶层 Data 为
+// suspendedApproval 中断事件里的一张审批卡，连同发起它的那次工具调用的
+// tool call id（卡以嵌入带过来——泵侧折 Items 的读法不变）。
+type suspendedApproval struct {
+	contract.ApprovalCard
+	callID string
+}
+
+// approvalCardsOf 从中断事件提取全部审批卡及其调用 id（H4-2 合并决议：一轮
+// 并行写调用中断聚合为一个 InterruptInfo 多 InterruptContexts——逐上下文收
+// 卡，泵侧一卡 N 项发事件；适配层把 Suspend.Info 直传为中断 info，工具中断
+// 经 ToolsNode 包装为 Composite——info 在根因 InterruptCtx 上，顶层 Data 为
 // 复合自身 info 通常空）。
-func approvalCardsOf(ii *adk.InterruptInfo) []contract.ApprovalCard {
+//
+// 调用 id 就地取自各根因上下文的地址段（见 callIDOfInterruptCtx）：卡本身
+// 不带它（hitl 不认调用 id），而泵拿到中断事件这一刻，卡与地址都在手上。
+// 不把 id 写进 ApprovalCard——卡入 checkpoint，写进去要动 hitl 与存量挂起态，
+// 换来的只是省这一处取值。
+func approvalCardsOf(ii *adk.InterruptInfo) []suspendedApproval {
 	if ii == nil {
 		return nil
 	}
-	var out []contract.ApprovalCard
+	var out []suspendedApproval
 	if c, ok := ii.Data.(contract.ApprovalCard); ok {
-		out = append(out, c)
+		out = append(out, suspendedApproval{ApprovalCard: c}) // 顶层直传形态：没有地址可取
 	}
 	for _, c := range ii.InterruptContexts {
 		if c == nil {
 			continue
 		}
 		if cc, ok := c.Info.(contract.ApprovalCard); ok {
-			out = append(out, cc)
+			out = append(out, suspendedApproval{ApprovalCard: cc, callID: callIDOfInterruptCtx(c)})
 		}
 	}
 	return out
+}
+
+// callIDOfInterruptCtx 取中断上下文地址上**最后一个**工具段的调用 id。
+// eino 工具节点调工具前在 ctx 地址上追加一段 {Type: tool, ID: 工具名,
+// SubID: 调用 id}（compose/tool_node.go 的 appendToolAddressSegment），中断
+// 上下文的 Address 继承这一段。必须取最后一个（2026-12-10 实测）：主面的
+// 地址上只有这一个工具段；子代理面的调用挂起时（参数级强制审批走父审批
+// 链）地址是 [agent, tool:spawn:<父的 spawn 调用 id>, agent, tool:<工具名>:
+// <子的调用 id>]——第一个工具段是父的 spawn 调用，取它就错拿成别人的调用。
+// 只认 SubID：InterruptCtx.ID 是工具节点生成的 UUID，不是调用 id。
+func callIDOfInterruptCtx(ic *adk.InterruptCtx) string {
+	var id string
+	for _, seg := range ic.Address {
+		if seg.Type == adk.AddressSegmentTool {
+			id = seg.SubID
+		}
+	}
+	return id
 }
 
 // cardOf 从中断事件提取首个指定形态的卡（顶层 Data 直传形态优先，复合

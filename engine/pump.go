@@ -284,11 +284,13 @@ func (m *Manager) pump(ctx context.Context, s *session.Session, iter *adk.AsyncI
 						ItemID: c.ItemID, Tool: c.Tool, Action: c.Action, Plan: c.Plan,
 						PlanMode: c.PlanMode, Note: c.Note, Diff: c.Diff,
 						RequesterID: req.RequesterID, RequesterName: req.RequesterName, // T6 逐项署名（同轮同 actor）
+						CallID: c.callID, // 逐项各带（合并卡里每次调用各归各的；取自中断地址段）
 					})
 				}
 				// 顶层旧字段 = 首项镜像（旧回放/旧前端按 N=1 单卡渲染——兼容）
 				req.Tool, req.Action, req.Plan = cards[0].Tool, cards[0].Action, cards[0].Plan
 				req.PlanMode, req.Note, req.Diff = cards[0].PlanMode, cards[0].Note, cards[0].Diff
+				req.CallID = cards[0].callID
 				m.permissionRequest(s, req) // D10 观察点（nil 钩子零调用）：路由裁决后、发卡前——只看不可改
 				m.emit(s, fn, contract.EvApprovalRequest, req)
 				s.SetPendingApproval(appID)

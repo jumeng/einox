@@ -204,6 +204,14 @@ type ApprovalItem struct {
 	// 合并卡逐项可独立归因）。空 = 单用户零变化。
 	RequesterID   string `json:"requester_id,omitempty"`
 	RequesterName string `json:"requester_name,omitempty"`
+	// CallID 发起本项审批的那次工具调用的 tool call id——与 tool_call /
+	// tool_result 事件的 call_id、工具钩子载荷（ToolHooks）的 CallID 是同一个
+	// 键：同一次调用在审批、钩子、事件三处靠它对得上。PermissionRequest
+	// 钩子 tool_use_id 的数据源（对位上游：PermissionRequest 的 stdin 带
+	// toolCallId / tool_use_id = 模型返回的 tool call id）。合并卡逐项各带
+	// 各的。空 = 取不到（卡不在中断上下文上，或模型给了空调用 id）；旧事件
+	// 没有这个键，反序列化即为空。
+	CallID string `json:"call_id,omitempty"`
 }
 
 // ApprovalReq 审批请求（事件载荷，前端审批卡数据源）。Items = 合并决议卡
@@ -228,6 +236,9 @@ type ApprovalReq struct {
 	// 全员可见谁先点谁决议）：前端定向提示 + DecisionGuard 校验依据
 	TargetID   string `json:"target_id,omitempty"`
 	TargetName string `json:"target_name,omitempty"`
+	// CallID 首项调用 id 的镜像（同顶层旧字段规则：旧回放 / 旧前端按 N=1
+	// 单卡渲染）；合并卡逐项看 Items[*].CallID。语义见 ApprovalItem.CallID。
+	CallID string `json:"call_id,omitempty"`
 }
 
 // ItemDecisionOut 合并决议卡单项决议回执（切回/回放重建逐项终态的真源）。
