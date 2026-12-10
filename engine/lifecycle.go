@@ -18,6 +18,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 
 	"github.com/cloudwego/eino/adk"
@@ -106,10 +107,23 @@ type UserPromptSubmitResult struct {
 	AdditionalContext string // 非空 = 追加在本轮用户消息之后
 }
 
-// PermissionRequestEvent 审批请求观察载荷（Req = 完整聚合卡）。
+// PermissionRequestEvent 审批请求观察载荷（Req = 完整聚合卡；Args = 逐项入参
+// 原文，只走观察点、不进事件载荷）。
 type PermissionRequestEvent struct {
 	Sess SessionBrief
 	Req  contract.ApprovalReq
+	// Args 与 Req.Items **同序同长**：第 i 项是发起 Items[i] 这次审批的工具
+	// 调用带入的入参原文（模型给的实参逐字；与 Pre 钩子 ToolHookCall.Args
+	// 是同一份——都取自工具节点给本次调用的实参）。
+	// 为什么挂在观察点而不放进 ApprovalItem：Req 是事件载荷（入会话事件流、
+	// 转发前端），事件面只出 plan[].summary 摘要，原文不该上事件流；需要原文
+	// 的是钩子——上游 PermissionRequest 钩子的 stdin 必带 toolInput
+	// （hook-flow.ts:74 `toolInput: input`；hooks-runtime-contract.md:141），
+	// 这里就是它的数据源。放进 ApprovalItem 等于让原文入事件流并重录金样。
+	// 空 = 该调用没带入参（空串）；Items 为空时 Args 也为空。
+	// 是副本：回调改它影响不到续流（续流用的是 hitl 保存态里的那一份）与
+	// 事件；观察点仍只观察（不可否决、不可改卡、不可应答）。
+	Args []json.RawMessage
 }
 
 // TurnEndEvent 执行体收尾载荷。
@@ -281,12 +295,12 @@ func promptBlockedNote(reason string) string {
 }
 
 // permissionRequest 审批卡发出前的观察点（nil 钩子 = 零调用）。
-func (m *Manager) permissionRequest(s *session.Session, req contract.ApprovalReq) {
+func (m *Manager) permissionRequest(s *session.Session, req contract.ApprovalReq, args []json.RawMessage) {
 	h := m.Opt.LifecycleHooks
 	if h == nil || h.OnPermissionRequest == nil {
 		return
 	}
-	ev := PermissionRequestEvent{Sess: m.briefOf(s), Req: req}
+	ev := PermissionRequestEvent{Sess: m.briefOf(s), Req: req, Args: args}
 	safeHook("OnPermissionRequest", func() { h.OnPermissionRequest(ev) })
 }
 
