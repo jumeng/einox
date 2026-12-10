@@ -71,8 +71,26 @@ type ApprovalConfig struct {
 	// plan/edit 回落分支），false 照常挂起。规则存储/前缀匹配/UI 归应用
 	// （approval-rules.json 形态基座不可见）；engine 装配期把 Options 的
 	// SessionBrief 形态绑成会话级闭包注入此字段。ArgsForce 不被本缝豁免
-	// （强制判定先于 needsApproval，既有不变量）。
+	// （强制判定先于 needsApproval，既有不变量）。本缝只给工具名、拿不到
+	// 入参——规则只能按工具名放行；规则要按入参匹配用 ArgsGrantSource
+	// （应用自 einox-work T8 起改用；本缝保留，签名与行为不动）。
 	WriteGrantSource func(tool string) bool
+	// ArgsGrantSource 带入参的外部授权咨询（可选；nil = 零变化，fail-closed）
+	// ——WriteGrantSource 的参数级变体（命名沿用 ArgsSkip / ArgsForce 的
+	// 「Args* = 参数级」惯例）。args = 这次调用的入参原文，与 ArgsSkip /
+	// ArgsForce / GuardedRisk 拿的是同一份 string(args)。
+	// 为什么要有这一缝：上游的权限规则是 {toolName, ruleContent}——空内容
+	// = 整工具放行，否则拿入参里按固定键序取到的第一个字符串去比
+	// （core/src/permission/service.ts matchesRule / ruleSubjects）；按工具名
+	// 咨询的缝落不了这种规则。对位的是「入参拿得到」这个能力面；规则长什么
+	// 样、怎么比（键序、三态匹配、各工具取什么当内容）归应用——各工具入参
+	// 形状不同，基座不替应用挑字段。
+	// 咨询位置、三个分支（manual / plan / edit 回落）、「ArgsForce 不被
+	// 豁免」与 WriteGrantSource 同；两个缝都设时任一放行即放行（先问本缝，
+	// 放行即短路——不必再问旧缝）。
+	// 咨询在每次 Invoke（含续流重放）时求值——挂起过的调用续流时会再咨询
+	// 一次：闭包不要假设「一次调用一次咨询」。
+	ArgsGrantSource func(tool, args string) bool
 }
 
 // ActionNameOf 工具动作名（缺省回退工具名）。
@@ -146,8 +164,9 @@ type approvalTool struct {
 // manual 档：会话域写授权（Always 决议档）命中即免审；bg 档：后台子代理面——
 // 写工具 auto 语义直落，ArgsForce 不走本判定；guarded 档：仅 GuardedRisk
 // 风险集命中挂起，其余直落（nil 判定表 = 退化 auto）；edit 档：EditPass
-// 名单直落，其余回落 manual 逐审；WriteGrantSource 外部授权咨询在会话域
-// 授权之后、挂起之前（manual/plan/edit 回落分支；auto/guarded/bg 无判定面）。
+// 名单直落，其余回落 manual 逐审；WriteGrantSource / ArgsGrantSource 外部
+// 授权咨询在会话域授权之后、挂起之前（manual/plan/edit 回落分支；auto/
+// guarded/bg 无判定面）。
 func (a *approvalTool) needsApproval(args string) bool {
 	switch a.mode {
 	case "auto", "bg":
@@ -159,21 +178,27 @@ func (a *approvalTool) needsApproval(args string) bool {
 		return false
 	case "plan":
 		return !a.src.TurnGranted() && !a.src.TaskGranted() &&
-			!a.src.WriteGranted(a.opName) && !a.externalGrant()
+			!a.src.WriteGranted(a.opName) && !a.externalGrant(args)
 	case "edit":
 		if a.cfg.EditPass[a.opName] {
 			return false // 编辑免审（EditPass 名单直落）
 		}
-		return !a.src.WriteGranted(a.opName) && !a.externalGrant() // 其余回落 manual 逐审
+		return !a.src.WriteGranted(a.opName) && !a.externalGrant(args) // 其余回落 manual 逐审
 	default: // manual
-		return !a.src.WriteGranted(a.opName) && !a.externalGrant()
+		return !a.src.WriteGranted(a.opName) && !a.externalGrant(args)
 	}
 }
 
-// externalGrant 外部持久授权咨询（D11 项目级审批规则）：nil = 无此缝
-// （fail-closed 短路 false = 照常挂起）。调用点在会话域授权未命中之后——
+// externalGrant 外部持久授权咨询（D11 项目级审批规则）：两个缝都 nil = 无此
+// 缝（fail-closed 短路 false = 照常挂起）。调用点在会话域授权未命中之后——
 // 已有会话授权时不咨询（无信息泄露面，也省一次回调）。
-func (a *approvalTool) externalGrant() bool {
+// 两个缝取并集：先问带入参的 ArgsGrantSource，放行即短路；未放行再问只给
+// 工具名的 WriteGrantSource——应用从旧缝切到新缝的过渡期两个都设时，任何
+// 一个放行都放行。
+func (a *approvalTool) externalGrant(args string) bool {
+	if g := a.cfg.ArgsGrantSource; g != nil && g(a.opName, args) {
+		return true
+	}
 	return a.cfg.WriteGrantSource != nil && a.cfg.WriteGrantSource(a.opName)
 }
 

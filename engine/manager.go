@@ -9,6 +9,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -163,6 +164,17 @@ type Options struct {
 	// SessionBrief 成会话级闭包注入 hitl.ApprovalConfig（与 Tools/Instruction
 	// 的 per-session 绑定同式）。
 	WriteGrantSource func(sess SessionBrief, tool string) bool
+	// ArgsGrantSource 带入参的外部授权咨询（可选；nil = 零变化 fail-closed）
+	// ——WriteGrantSource 的参数级变体：规则能按入参匹配（上游权限规则
+	// {toolName, ruleContent} 的能力面；口径归应用）。args = 这次调用的入参
+	// 原文（模型给的实参逐字——与 ToolHookCall.Args、审批观察点的
+	// PermissionRequestEvent.Args 是同一份；不给解析后的 map：各工具入参
+	// 形状不同，基座不替应用挑字段）。是副本：回调改它影响不到续流与事件。
+	// 咨询位置（会话域授权之后、挂起之前；ArgsForce 不被豁免）与装配期绑定
+	// 同 WriteGrantSource；两个缝都设时任一放行即放行；挂起过的调用续流
+	// 重放时会再咨询一次。配套的查询面：挂起后 Session.PendingItemArgs()
+	// ——「始终允许」的决议端点按入参建规则时要查。
+	ArgsGrantSource func(sess SessionBrief, tool string, args json.RawMessage) bool
 	// AskAutoResolve 提问到点自动续行（D15，nil = 现行取消分支零变化）：
 	// ask_user 挂起到点时以本次挂起的 AskReq 载荷调用——返回非 nil 决议即
 	// 登记（Decider 缺省补 "auto"）+ ask_decision 落流 + Resume 续流；返回
@@ -1119,17 +1131,24 @@ func (m *Manager) wrapFace(ctx context.Context, ts []contract.Tool, s *session.S
 	return einoext.Adapt(m.hookFace(ctx, wrapped, m.briefOf(s), mainFace)), nil
 }
 
-// approvalCfgOf 会话级审批配置（D11 外部授权咨询的 SessionBrief 绑定）：
-// WriteGrantSource 在场时把 Options 的会话概要形态经 briefOf 绑成闭包
-// 注入配置副本——WrapTools 每轮重建，闭包绑定天然随会话；其余字段零拷贝
-// 共享（map 只读面）。nil 缝 = 原样直传（零变化）。
+// approvalCfgOf 会话级审批配置（外部授权咨询的 SessionBrief 绑定）：两个缝
+// （WriteGrantSource / ArgsGrantSource）在场时把 Options 的会话概要形态经
+// briefOf 绑成闭包注入配置副本——WrapTools 每轮重建，闭包绑定天然随会话；
+// 其余字段零拷贝共享（map 只读面）。两个缝都 nil = 原样直传（零变化）。
 func (m *Manager) approvalCfgOf(s *session.Session) hitl.ApprovalConfig {
 	cfg := m.Opt.Approval
-	if m.Opt.WriteGrantSource == nil {
+	if m.Opt.WriteGrantSource == nil && m.Opt.ArgsGrantSource == nil {
 		return cfg
 	}
-	brief, grants := m.briefOf(s), m.Opt.WriteGrantSource
-	cfg.WriteGrantSource = func(tool string) bool { return grants(brief, tool) }
+	brief := m.briefOf(s)
+	if grants := m.Opt.ArgsGrantSource; grants != nil {
+		// json.RawMessage(args) 是拷贝：hitl 给的是 string（不可变），回调
+		// 改自己这份影响不到续流与事件。
+		cfg.ArgsGrantSource = func(tool, args string) bool { return grants(brief, tool, json.RawMessage(args)) }
+	}
+	if grants := m.Opt.WriteGrantSource; grants != nil {
+		cfg.WriteGrantSource = func(tool string) bool { return grants(brief, tool) }
+	}
 	return cfg
 }
 

@@ -158,6 +158,7 @@ type sessionRecord struct {
 	PendingDue    time.Time              `json:"pending_due,omitempty"`    // 挂起截止（超时兜底跨重启——内存计时器随进程丢）
 	PendingItems  []string               `json:"pending_items,omitempty"`  // 合并决议卡项标识清单（重启续接——超时批量拒/决议覆盖校验依据）
 	PendingTools  map[string]string      `json:"pending_tools,omitempty"`  // 挂起项 item_id→工具名（重启续接——Always 决议授权解析）
+	PendingArgs   map[string]string      `json:"pending_args,omitempty"`   // 挂起项 item_id→入参原文（重启续接——项目级规则按入参定内容的依据；只在挂起期间在盘上，与 checkpoint 里 approvalState.Args 是同一份原文）
 	WriteGrants   []string               `json:"write_grants,omitempty"`   // 会话域写授权工具集（重启续接——「本会话内始终允许」不因重启失效）
 	TaskGranted   bool                   `json:"task_granted,omitempty"`   // plan 档任务期写授权（重启续接——批准的计划不因进程重启失效）
 	PlanSeq       int                    `json:"plan_seq,omitempty"`       // 计划文档序号末号（新提交接续递增）
@@ -177,7 +178,8 @@ func fileChangesCopy(s *Session) map[string]fileChange {
 	return out
 }
 
-// pendingToolsCopy 挂起项工具映射拷贝（持锁块内调用）。
+// pendingToolsCopy 挂起项映射拷贝（持锁块内调用；工具名映射与入参原文映射
+// 共用——两个映射同形、同生命周期）。
 func pendingToolsCopy(m map[string]string) map[string]string {
 	if len(m) == 0 {
 		return nil
@@ -249,6 +251,7 @@ func recordOf(s *Session) sessionRecord {
 		PendingAppID: s.curAppID, PendingKind: s.pendingKind, PendingDue: s.pendingDue,
 		PendingItems:  append([]string(nil), s.pendingItems...),
 		PendingTools:  pendingToolsCopy(s.pendingTools),
+		PendingArgs:   pendingToolsCopy(s.pendingArgs),
 		WriteGrants:   writeGrantsOf(s.writeGrants),
 		PendingTarget: s.pendingTarget,
 		Participants:  append([]contract.Participant(nil), s.participants...),
@@ -567,6 +570,14 @@ func (r *Registry) Reattach(owner, sid string) *Session {
 			s.pendingTools = make(map[string]string, len(rec.PendingTools))
 			for k, v := range rec.PendingTools {
 				s.pendingTools[k] = v
+			}
+		}
+		// 升级前的记录没有 pending_args（omitempty 的新增键）——读出空映射，
+		// 消费方按「拿不到入参」处理。
+		if len(rec.PendingArgs) > 0 {
+			s.pendingArgs = make(map[string]string, len(rec.PendingArgs))
+			for k, v := range rec.PendingArgs {
+				s.pendingArgs[k] = v
 			}
 		}
 	}

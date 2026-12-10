@@ -282,11 +282,13 @@ func (m *Manager) pump(ctx context.Context, s *session.Session, iter *adk.AsyncI
 					}
 				}
 				ids := make([]string, 0, len(cards))
-				tools := make(map[string]string, len(cards))   // item_id→工具（Always 决议授权解析）
-				args := make([]json.RawMessage, 0, len(cards)) // 逐项入参原文：与 Items 同序同长，只给观察点（不进事件载荷）
+				tools := make(map[string]string, len(cards))    // item_id→工具（Always 决议授权解析）
+				itemArgs := make(map[string]string, len(cards)) // item_id→入参原文：登记进会话给决议端点查（不进事件载荷）
+				args := make([]json.RawMessage, 0, len(cards))  // 逐项入参原文：与 Items 同序同长，只给观察点（不进事件载荷）
 				for _, c := range cards {
 					ids = append(ids, c.ItemID)
 					tools[c.ItemID] = c.Tool
+					itemArgs[c.ItemID] = c.Args
 					args = append(args, json.RawMessage(c.Args))
 					req.Items = append(req.Items, contract.ApprovalItem{
 						ItemID: c.ItemID, Tool: c.Tool, Action: c.Action, Plan: c.Plan,
@@ -302,8 +304,9 @@ func (m *Manager) pump(ctx context.Context, s *session.Session, iter *adk.AsyncI
 				m.permissionRequest(s, req, args) // D10 观察点（nil 钩子零调用）：路由裁决后、发卡前——只看不可改
 				m.emit(s, fn, contract.EvApprovalRequest, req)
 				s.SetPendingApproval(appID)
-				s.SetPendingItems(ids)       // 超时批量拒 / 端点覆盖校验依据
-				s.SetPendingItemTools(tools) // Always 决议授权解析（fail-closed 边界）
+				s.SetPendingItems(ids)         // 超时批量拒 / 端点覆盖校验依据
+				s.SetPendingItemTools(tools)   // Always 决议授权解析（fail-closed 边界）
+				s.SetPendingItemArgs(itemArgs) // 项目级规则按入参定内容（与工具映射同键同生命周期）
 				return m.suspendTurn(s, acc, appID, timeoutAt, "approval")
 			}
 		}

@@ -131,6 +131,7 @@ type Session struct {
 	pendingDue    time.Time              // 挂起截止时刻（超时兜底跨重启——进程重启丢内存计时器）
 	pendingItems  []string               // 合并决议卡项标识清单（kind=approval；超时批量拒与端点覆盖校验依据）
 	pendingTools  map[string]string      // 挂起项 item_id→工具名（Always 决议登记会话域写授权的 fail-closed 边界——只能授权本次问过的）
+	pendingArgs   map[string]string      // 挂起项 item_id→入参原文（项目级规则按入参定内容的依据——决议端点 / 应用查询；与 pendingTools 同生命周期：同处登记、同处清、随记录落盘）
 	pendingTarget string                 // T6 挂起审批路由目标（ApprovalRouter 裁决；guard 校验依据——随挂起清空）
 	askDecision   *AskDecision           // ask_user 作答（answer 端点写入；Resume 消费后清空）
 	turnGrant     bool                   // plan 档本轮写授权（首个批准置位；session_end 清零）
@@ -388,6 +389,7 @@ func (s *Session) SetPendingApproval(appID string) {
 		s.pendingDue = time.Time{}
 		s.pendingItems = nil
 		s.pendingTools = nil
+		s.pendingArgs = nil
 		s.pendingTarget = "" // T6 挂起清空同步清目标（防陈旧目标误拒下一卡）
 	}
 	s.UpdatedAt = time.Now()
@@ -432,6 +434,7 @@ func (s *Session) ClearPendingIf(appID string) ([]string, bool) {
 	s.pendingDue = time.Time{}
 	s.pendingItems = nil
 	s.pendingTools = nil
+	s.pendingArgs = nil
 	s.UpdatedAt = time.Now()
 	return items, true
 }
@@ -491,6 +494,30 @@ func (s *Session) PendingItemTools() map[string]string {
 	defer s.mu.Unlock()
 	out := make(map[string]string, len(s.pendingTools))
 	for k, v := range s.pendingTools {
+		out[k] = v
+	}
+	return out
+}
+
+// SetPendingItemArgs 挂起项 item_id→入参原文登记（pump 聚合发卡后调用；与
+// SetPendingItemTools 同生命周期——三处清挂起点一并清空、随会话记录落盘）。
+// 给决议端点 / 应用查询用：项目级审批规则按入参定内容时，「本项目始终
+// 允许」要拿得到「这一项问的是什么入参」——入参原文在挂起保存态里（进
+// checkpoint，决议端点读不到），事件载荷里只出摘要，而 ApprovalItem 是事件
+// 载荷（入会话事件流、转发前端、进金样），原文不该放进去。
+func (s *Session) SetPendingItemArgs(args map[string]string) {
+	s.mu.Lock()
+	s.pendingArgs = args
+	s.mu.Unlock()
+}
+
+// PendingItemArgs 挂起项入参原文映射快照（item_id→入参原文；没有登记 = 空）。
+// 键与 PendingItemTools 相同；是副本——调用方改它影响不到会话域。
+func (s *Session) PendingItemArgs() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.pendingArgs))
+	for k, v := range s.pendingArgs {
 		out[k] = v
 	}
 	return out
@@ -800,6 +827,7 @@ func (s *Session) BeginResume() bool {
 	s.pendingDue = time.Time{}
 	s.pendingItems = nil
 	s.pendingTools = nil
+	s.pendingArgs = nil
 	s.State = StateRunning
 	s.runDone = make(chan struct{})
 	s.UpdatedAt = time.Now()
