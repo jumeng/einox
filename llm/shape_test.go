@@ -26,24 +26,27 @@ func TestShapeTwoPartRule(t *testing.T) {
 	a1.ReasoningContent = "已结算思考"
 	a2 := schema.AssistantMessage("", []schema.ToolCall{{ID: "c2", Type: "function", Function: schema.FunctionCall{Name: "f", Arguments: "{}"}}})
 	a2.ReasoningContent = "在途思考"
+	// a1 的工具结果之后模型收了口、才来新问 u2 → a1 已结算（工具结果之后直接跟 user
+	// 是轮中插入、不结住——那条规则在 shape_inflight_test.go）
 	in := []*schema.Message{
 		schema.SystemMessage("s"),
 		schema.UserMessage("u1"),
 		a1,
 		schema.ToolMessage("r1", "c1"),
+		schema.AssistantMessage("答", nil),
 		schema.UserMessage("u2"),
 		a2,
 		schema.ToolMessage("r2", "c2"),
 	}
 	got := shapedRun(t, in)
-	if len(got) != 7 {
+	if len(got) != 8 {
 		t.Fatalf("消息数应不变（无空壳），实得 %d", len(got))
 	}
 	if got[2].ReasoningContent != "" || len(got[2].ToolCalls) != 1 {
 		t.Fatalf("已结算轮应剥 reasoning 留 tool_calls：%+v", got[2])
 	}
-	if got[5].ReasoningContent != "在途思考" {
-		t.Fatalf("在途轮（最后 user 后带 tool_calls）应保留 reasoning，实得 %q", got[5].ReasoningContent)
+	if got[6].ReasoningContent != "在途思考" {
+		t.Fatalf("在途轮（开轮 user 后带 tool_calls）应保留 reasoning，实得 %q", got[6].ReasoningContent)
 	}
 }
 
@@ -70,11 +73,11 @@ func TestShapeReasoningOnlyDropped(t *testing.T) {
 func TestShapeCopyOnWrite(t *testing.T) {
 	a1 := schema.AssistantMessage("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "f", Arguments: "{}"}}})
 	a1.ReasoningContent = "原文"
-	// 末位再置一条 user：a1 之后出现新 user 消息 → 已结算（仅 [user, a1, tool]
-	// 是在途形态，a1 属保留例外——shape 两分规则）
-	in := []*schema.Message{schema.UserMessage("u"), a1, schema.ToolMessage("r", "c1"), schema.UserMessage("u2")}
+	// 工具结果之后模型收了口、再来一条 user → 已结算（仅 [user, a1, tool] 是在途
+	// 形态，a1 属保留例外——shape 两分规则；工具结果之后直接跟 user 算轮中插入）
+	in := []*schema.Message{schema.UserMessage("u"), a1, schema.ToolMessage("r", "c1"), schema.AssistantMessage("答", nil), schema.UserMessage("u2")}
 	got := shapedRun(t, in)
-	if len(got) != 4 {
+	if len(got) != 5 {
 		t.Fatalf("消息数应不变（无空壳），实得 %d", len(got))
 	}
 	if a1.ReasoningContent != "原文" {
@@ -83,7 +86,7 @@ func TestShapeCopyOnWrite(t *testing.T) {
 	if got[1] == in[1] {
 		t.Fatal("被剥消息应是克隆而非源指针")
 	}
-	if got[0] != in[0] || got[2] != in[2] {
+	if got[0] != in[0] || got[2] != in[2] || got[3] != in[3] {
 		t.Fatal("未改动消息应保持源指针")
 	}
 }
@@ -105,13 +108,13 @@ func TestShapeStream(t *testing.T) {
 	inner := &recModel{}
 	a1 := schema.AssistantMessage("", []schema.ToolCall{{ID: "c1", Type: "function", Function: schema.FunctionCall{Name: "f", Arguments: "{}"}}})
 	a1.ReasoningContent = "已结算"
-	// 尾置 user2 使 a1 成已结算轮（见 TestShapeCopyOnWrite 注）
-	in := []*schema.Message{schema.UserMessage("u"), a1, schema.ToolMessage("r", "c1"), schema.UserMessage("u2")}
+	// 收口答复 + 尾置 user2 使 a1 成已结算轮（见 TestShapeCopyOnWrite 注）
+	in := []*schema.Message{schema.UserMessage("u"), a1, schema.ToolMessage("r", "c1"), schema.AssistantMessage("答", nil), schema.UserMessage("u2")}
 	if _, err := NewHistoryShapeModel(inner, "openai").Stream(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
 	got := inner.inputs[0]
-	if len(got) != 4 || got[1].ReasoningContent != "" {
+	if len(got) != 5 || got[1].ReasoningContent != "" {
 		t.Fatalf("Stream 路径应同样整形：%+v", got)
 	}
 }
