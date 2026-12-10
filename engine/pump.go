@@ -187,11 +187,17 @@ func (m *Manager) pump(ctx context.Context, s *session.Session, iter *adk.AsyncI
 	acc := &runAccum{}
 	endState := session.StateEnded
 	subCalls := map[string]string{} // 子代理 callID → 工具名（EvSubAgent tool_result 契约语义=工具名，配对回填）
+	// 工具钩子上下文的缓冲（没开 = nil，下面的调用 no-op）
+	hookCtx := toolHookContextsFrom(ctx)
 	for {
 		ev, ok := iter.Next()
 		if !ok {
 			break
 		}
+		// 工具钩子上下文的泵侧插入：每个事件处理前查一次。注入发生在图侧
+		// （中间件），入史位置在这里按调用 id 对账落定——泵可能落后于图，
+		// 所以不按步计数，只看「那批工具消息到齐了没有」。
+		hookCtx.placeInto(acc)
 		if ev.Err != nil {
 			if s.Stopped() {
 				return nil, "", nil // 删除：静默（磁盘零残留）

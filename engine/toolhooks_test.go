@@ -45,7 +45,7 @@ func TestHookFacePreDenyAndPostObserve(t *testing.T) {
 		},
 		Post: func(c ToolHookCall, r ToolHookResult) { postGot = r },
 	}}}
-	face := m.hookFace([]contract.Tool{tool}, SessionBrief{SID: "s1"})
+	face := m.hookFace(context.Background(), []contract.Tool{tool}, SessionBrief{SID: "s1"}, false)
 	res, err := face[0].Invoke(context.Background(), json.RawMessage(`{"x":1}`))
 	if err != nil {
 		t.Fatalf("否决应信封回喂而非 Go error（轮不终止）：%v", err)
@@ -69,7 +69,7 @@ func TestHookFacePostPayloadAndPanicGuard(t *testing.T) {
 		Pre:  func(ToolHookCall) error { panic("钩子崩") },
 		Post: func(ToolHookCall, ToolHookResult) {},
 	}}}
-	face := m.hookFace([]contract.Tool{tool}, SessionBrief{})
+	face := m.hookFace(context.Background(), []contract.Tool{tool}, SessionBrief{}, false)
 	res, err := face[0].Invoke(context.Background(), json.RawMessage(`{}`))
 	if err != nil || !strings.Contains(string(res), "pre-hook") {
 		t.Fatalf("Pre panic 应转拒绝信封：%v %s", err, res)
@@ -83,7 +83,7 @@ func TestHookFacePostPayloadAndPanicGuard(t *testing.T) {
 	m2 := &Manager{Opt: Options{Hooks: &ToolHooks{
 		Post: func(_ ToolHookCall, r ToolHookResult) { postGot = r; panic("观察崩") },
 	}}}
-	face2 := m2.hookFace([]contract.Tool{tool}, SessionBrief{})
+	face2 := m2.hookFace(context.Background(), []contract.Tool{tool}, SessionBrief{}, false)
 	start := time.Now()
 	res2, err2 := face2[0].Invoke(context.Background(), json.RawMessage(`{}`))
 	if err2 != nil || !strings.Contains(string(res2), `"ok":true`) || tool.invoked != 1 {
@@ -98,7 +98,7 @@ func TestHookFaceNilZeroChange(t *testing.T) {
 	tool := &hookProbeTool{name: "probe"}
 	for _, opt := range []Options{{}, {Hooks: &ToolHooks{}}} {
 		m := &Manager{Opt: opt}
-		face := m.hookFace([]contract.Tool{tool}, SessionBrief{})
+		face := m.hookFace(context.Background(), []contract.Tool{tool}, SessionBrief{}, false)
 		if len(face) != 1 || face[0] != contract.Tool(tool) {
 			t.Fatal("nil/空 Hooks 应原样返回零变化")
 		}

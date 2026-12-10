@@ -333,7 +333,7 @@ func (m *Manager) newSpawnTool(ctx context.Context, s *session.Session, cfg *Sub
 			//（fail-closed——挂起无人决议宁可失败）。装配纪律：数据域写与 repo
 			// 写工具不进子面白名单。ToolWrap 与主面同序同挂（wrapFace）；auto
 			// review 不挂子面（C5——评审历史语境是会话自身，主面专用）。
-			subFace, err := m.wrapFace(bctx, face, s, mode, false)
+			subFace, err := m.wrapFace(bctx, face, s, mode, false, false)
 			if err != nil {
 				return nil, err
 			}

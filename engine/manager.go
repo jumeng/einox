@@ -471,6 +471,11 @@ func (m *Manager) beginTurn(ctx context.Context, s *session.Session, fn emitFn) 
 	}
 	runCtx = withEmitFn(runCtx, fn)
 	runCtx = llm.WithImageOffloadSink(runCtx, imgOffloadSink{s: s}) // C3 驱逐决策粘滞+落流（子面/摘要面不注入＝零变化）
+	if m.toolHookContextOn() {
+		// 工具钩子上下文回喂的缓冲随执行体走（Run / Resume 各一个：挂起前回喂的
+		// 不跨执行体）。挂在执行体上而不是装配上——一次运行里装配可以不止一次。
+		runCtx = withToolHookContexts(runCtx)
+	}
 	// 本轮执行体登记（取消口 + 通道身份）——收尾按身份摘
 	run := s.RegisterRun(cancel)
 	return runCtx, func() {
@@ -948,14 +953,14 @@ func (m *Manager) assemble(ctx context.Context, s *session.Session) (*adk.ChatMo
 	}
 	var face []tool.BaseTool
 	if len(ts) > 0 {
-		f, err := m.wrapFace(ctx, ts, s, s.ModePublic(), true) // hitl 审批 → auto review → ToolWrap → Hooks → 适配
+		f, err := m.wrapFace(ctx, ts, s, s.ModePublic(), true, true) // hitl 审批 → auto review → ToolWrap → Hooks → 适配
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		face = f
 	}
 	if len(goalTs) > 0 { // C4：goal 工具同链包装后入 face（不进白名单源 ts——子代理面不可见）
-		g, err := m.wrapFace(ctx, goalTs, s, s.ModePublic(), true)
+		g, err := m.wrapFace(ctx, goalTs, s, s.ModePublic(), true, true)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1055,6 +1060,14 @@ func (m *Manager) assemble(ctx context.Context, s *session.Session) (*adk.ChatMo
 			agConf.Handlers = append(agConf.Handlers, mw)
 		}
 	}
+	if m.toolHookContextOn() {
+		// 工具钩子上下文注入（ToolHookCall.AddContext 的兑现位）。挂链末：
+		// reduction / summarization 在前——同一步触发的清窗 / 压缩不会吞掉刚
+		// 注入的上下文；steering 在前——同一次调用既有运行中补充又有钩子上下
+		// 文时，补充在前。钩子面不在场 / 拓扑装配不挂（零变化）。入史不在这
+		// 里——见 toolhookctx.go 头注。
+		agConf.Handlers = append(agConf.Handlers, &toolHookContextMiddleware{})
+	}
 	ag, err := adk.NewChatModelAgent(ctx, agConf)
 	if err != nil {
 		return nil, nil, nil, err
@@ -1080,7 +1093,9 @@ func (m *Manager) assemble(ctx context.Context, s *session.Session) (*adk.ChatMo
 // 生效，豁免不可达）。nil ToolWrap / nil Hooks = 跳过该层，零变化。评审包装
 // 在 hitl 之外（DiffProvider/OutputContract 探测都在内层原始面上完成——包装
 // 链类型不可穿透）；错误面 = 评审模型构造失败（configError 上抛，其余层无错）。
-func (m *Manager) wrapFace(ctx context.Context, ts []contract.Tool, s *session.Session, mode string, review bool) ([]tool.BaseTool, error) {
+// mainFace = 主面（工具钩子上下文的回喂口只开给主面）——与 review 同值但
+// 不是一回事（review 是 auto 评审门的判定），两处各自显式传参。
+func (m *Manager) wrapFace(ctx context.Context, ts []contract.Tool, s *session.Session, mode string, review bool, mainFace bool) ([]tool.BaseTool, error) {
 	// T8 输出契约：装配期探测（mid 包装前——包装链类型不可穿透）、契约包装
 	// 成最内层（未实现契约的工具零变化）。§1.3-① 修订形态。
 	for i, t := range ts {
@@ -1101,7 +1116,7 @@ func (m *Manager) wrapFace(ctx context.Context, ts []contract.Tool, s *session.S
 			wrapped[i] = m.Opt.ToolWrap(t)
 		}
 	}
-	return einoext.Adapt(m.hookFace(wrapped, m.briefOf(s))), nil
+	return einoext.Adapt(m.hookFace(ctx, wrapped, m.briefOf(s), mainFace)), nil
 }
 
 // approvalCfgOf 会话级审批配置（D11 外部授权咨询的 SessionBrief 绑定）：

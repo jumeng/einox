@@ -52,8 +52,9 @@ func (t *topologySubModel) Stream(ctx context.Context, in []*schema.Message, o .
 }
 
 // runTopology 拓扑会话跑通（manual 档——主面写会审批，子面零审批直执才是
-// 断言面）。mainFirst/mainThen = 主模型两段剧本（派发/收口）。
-func runTopology(t *testing.T, kind, mainTool, mainArgs string, sub *topologySubModel) (*session.Session, *topologySubModel, []string) {
+// 断言面）。mainFirst/mainThen = 主模型两段剧本（派发/收口）。mut = 增量
+// 装配面注入（可选——hooks 等与 Topology 并存的装配项）。
+func runTopology(t *testing.T, kind, mainTool, mainArgs string, sub *topologySubModel, mut ...func(*Options)) (*session.Session, *topologySubModel, []string) {
 	t.Helper()
 	calls := 0
 	wt, _ := tools.InferTool("write_tool", "写桩", func(context.Context, struct{}) (map[string]any, error) {
@@ -83,6 +84,9 @@ func runTopology(t *testing.T, kind, mainTool, mainArgs string, sub *topologySub
 				Name: "researcher", Description: "勘察专家",
 				Tools: []string{"write_tool"},
 			}},
+		}
+		for _, f := range mut {
+			f(o)
 		}
 	})
 	s := m.Registry().Create("张三", "拓扑", "manual", contract.UserPrefs{Model: "p/m"})

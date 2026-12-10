@@ -264,7 +264,7 @@ func TestHookCallIDEmptyOutsideToolsNode(t *testing.T) {
 		Pre:  func(c ToolHookCall) error { preGot = c; return nil },
 		Post: func(c ToolHookCall, _ ToolHookResult) { postGot = c },
 	}}}
-	face := m.hookFace([]contract.Tool{&hookProbeTool{name: "probe"}}, SessionBrief{SID: "s1"})
+	face := m.hookFace(context.Background(), []contract.Tool{&hookProbeTool{name: "probe"}}, SessionBrief{SID: "s1"}, false)
 	if _, err := face[0].Invoke(context.Background(), json.RawMessage(`{}`)); err != nil {
 		t.Fatalf("直接调包装应执行：%v", err)
 	}

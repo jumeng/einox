@@ -90,7 +90,7 @@ func (m *Manager) newTopologySub(ctx context.Context, s *session.Session, spec S
 		// 中途等审批 = 子任务卡死等人）；ArgsForce 参数级强制仍先于 mode 分支。
 		// ToolWrap 与主面同序同挂（wrapFace）。幻觉工具兜底与主面同策略。
 		// auto review 不挂子面（C5——主面专用）。
-		subFace, err := m.wrapFace(ctx, subTs, s, "auto", false)
+		subFace, err := m.wrapFace(ctx, subTs, s, "auto", false, false)
 		if err != nil {
 			return nil, err
 		}
