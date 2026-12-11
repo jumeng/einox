@@ -800,20 +800,24 @@ func metaNumber(v any) (float64, bool) {
 }
 
 // mcpToolParams 远端 inputSchema → contract.Schema，两份内容：
-//   - 投影字段（tools.SchemaOf 同款最小子集 JSON 往返）：给校验面
-//     （mid.Validate）用。嵌套里有投影表示不了的形状（type 数组 / 非字符串
-//     enum / 布尔属性 schema / draft-07 数组形 items）时整体留空、只留恒真
-//     的根层 type——出错后目标里是解到一半的字段（数字枚举被解成
-//     ["","",""]），拿去校验会误伤；留空 = 不按属性设防（整个 Params 变 nil
-//     的话模型看到的是「无参数」）。
-//   - Raw（原文，模型可见面）：与投影同一份输入，经根层归一。不是线上原文
-//     ——客户端侧 t.RawInputSchema 恒空（mcp-go 没有 Tool.UnmarshalJSON，同
-//     进程传输也走 JSON 往返），拿到的是 mcp-go 解码后再序列化的那一份：根层
-//     只留 type / $defs / properties / required / additionalProperties，数字
-//     走 float64。
+//   - 投影字段（tools.SchemaOf 同款最小子集 JSON 往返）：给按字段子集消费的
+//     面（auto 档评审载荷）用。嵌套里有投影表示不了的形状（type 数组 / 非字符串
+//     enum / 布尔属性 schema / draft-07 数组形 items）时整体留空、只留恒真的
+//     根层 type——出错后目标里是解到一半的字段（数字枚举被解成
+//     ["","",""]），拿去用会误伤（整个 Params 变 nil 的话模型看到的是
+//     「无参数」）。
+//   - Raw（原文）：模型可见面与入参校验面都用它——tools.ParamsOf 优先取；
+//     mid.Validate 按原文校验（T9b 起，对位上游 validateJsonSchemaValue：校验的
+//     就是模型看到的那一份 schema，required / type 数组 /
+//     additionalProperties 都是真的，所以投影留空不再等于不设防）。与投影同一
+//     份输入，经根层归一。不是线上原文——客户端侧 t.RawInputSchema 恒空
+//     （mcp-go 没有 Tool.UnmarshalJSON，同进程传输也走 JSON 往返），拿到的是
+//     mcp-go 解码后再序列化的那一份：根层只留 type / $defs / properties /
+//     required / additionalProperties，数字走 float64。
 //
 // 原文与投影都拿不到 → nil（投影失败即 nil 的既有行为；schema 是描述面，
-// 工具仍可用）。
+// 工具仍可用）。〔订正注（T9b，2026-12-11）：本头注原写「投影给校验面用；
+// 留空 = 不按属性设防」——自 T9b 起校验面改读原文。〕
 func mcpToolParams(t *mcp.Tool) *contract.Schema {
 	b := t.RawInputSchema
 	if len(b) == 0 {

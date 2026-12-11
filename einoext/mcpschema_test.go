@@ -486,9 +486,10 @@ func TestMCPSchemaWireClaudePinsAdapterLimit(t *testing.T) {
 		[]any{"string", "null"}, "Claude 线上 可空参数 type 数组", "properties", "q", "type")
 }
 
-// TestMCPSchemaInvokeUnchanged 调用照旧：入参原样到 server（含 null 值与未声明
-// 的键——校验面不按富 schema 设防）、结果照旧（上游 McpToolOutput 形状的文本
-// 块）。
+// TestMCPSchemaInvokeUnchanged 调用照旧：入参原样到 server、结果照旧（上游
+// McpToolOutput 形状的文本块）。本条测的是面本身（mcpFaceTool.Invoke 不校验、
+// 不改写——含 null 值与未声明的键）；校验是另一层（hitl.WrapTools 里的
+// mid.Validate），带原文的工具按原文校验，见 TestMCPSchemaValidateSurface。
 func TestMCPSchemaInvokeUnchanged(t *testing.T) {
 	ts := richFaces(t)
 	for _, c := range []struct{ tool, args string }{
@@ -503,19 +504,39 @@ func TestMCPSchemaInvokeUnchanged(t *testing.T) {
 	}
 }
 
-// TestMCPSchemaValidateSurface 校验面（mid.Validate 未动，这里钉它与 MCP 面组合
-// 的结果）：投影留空后不按属性设防——对象入参（含 null 值、未声明的键）放行到
-// server；根层 type: "object" 生效——入参不是 JSON 对象时在校验层被拦下（此前
-// 这类工具 Params 为 nil、校验整个跳过，入参直达工具）。
+// TestMCPSchemaValidateSurface 校验面与 MCP 面组合的结果：T9b 起带原文的工具按
+// 原文校验（mid/rawschema.go，设计件 findings/2026-12-11-tool-input-schema-validation-
+// design.md）——原文就是模型可见的 schema，这里的 nullable 工具是 type 数组的可空
+// 参数 q：q 为 null / 字符串放行到 server，q 为数字被拦（上游行文 `$.q must be
+// string or null`，不是投影的「params.q 必须是 …」）；入参不是 JSON 对象时被根层
+// type 拦下。〔T9 当时钉的是「投影留空 → 不按属性设防（{"q":5} 放行）」，自 T9b 起
+// 不再成立——它钉的现状被原文校验取代。〕
 func TestMCPSchemaValidateSurface(t *testing.T) {
 	vt := mid.Validate(richTool(t, richFaces(t), "mcp__rich__nullable"))
-	for _, args := range []string{`{"q":null}`, `{"q":"x"}`, `{"q":5}`, `{"other":true}`} {
+	for _, args := range []string{`{"q":null}`, `{"q":"x"}`, `{"other":true}`, `{"q":"x","other":1}`} {
 		if got := callText(t, []contract.Tool{vt}, "mcp__rich__nullable", args); !jsonEq([]byte(got), []byte(args)) {
 			t.Errorf("入参 %s 应放行并原样到 server：实得 %s", args, got)
 		}
 	}
-	if _, err := vt.Invoke(context.Background(), json.RawMessage(`"not-an-object"`)); err == nil || !strings.Contains(err.Error(), "params 必须是 object") {
-		t.Errorf("非对象入参应被根层 type 拦下，实得 err=%v", err)
+	if _, err := vt.Invoke(context.Background(), json.RawMessage(`{"q":5}`)); err == nil ||
+		!strings.Contains(err.Error(), "$.q must be string or null") || strings.Contains(err.Error(), "params.") {
+		t.Errorf("q 为数字应被原文的 type 数组拦下，实得 err=%v", err)
+	}
+	for _, args := range []string{`"not-an-object"`, `[]`} {
+		if _, err := vt.Invoke(context.Background(), json.RawMessage(args)); err == nil || !strings.Contains(err.Error(), "$ must be object") {
+			t.Errorf("非对象入参 %s 应被根层 type 拦下，实得 err=%v", args, err)
+		}
+	}
+	// 投影不可表示的形状不再「放行到 server 由它拒」：rich 声明了根层
+	// additionalProperties: false 且 mode 必填——缺必填、带多余键都在校验层被拦。
+	rt := mid.Validate(richTool(t, richFaces(t), "mcp__rich__rich"))
+	for _, c := range []struct{ args, want string }{
+		{`{"n":5}`, "$.mode is required"},
+		{`{"mode":"fast","undeclared":1}`, "$.undeclared is not allowed"},
+	} {
+		if _, err := rt.Invoke(context.Background(), json.RawMessage(c.args)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("入参 %s 应按原文拦下（缺 %q），实得 err=%v", c.args, c.want, err)
+		}
 	}
 }
 

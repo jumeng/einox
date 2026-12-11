@@ -158,6 +158,7 @@ type approvalTool struct {
 	opName string
 	cfg    ApprovalConfig
 	diff   func(args string) string // 卡 diff 载荷（原始工具实现 DiffProvider 时取入；nil = 无）
+	params *contract.Schema         // 参数声明（带原文时审批前预检入参；nil = 不预检）
 }
 
 // needsApproval 模式 × 授权判定（plan 档：本轮授权或任务期授权任一在即免审；
@@ -223,6 +224,17 @@ func (a *approvalTool) Invoke(ctx context.Context, args json.RawMessage) (json.R
 		if saved, ok := st.(approvalState); ok {
 			return a.resume(ctx, args, saved)
 		}
+	}
+	// 入参不合法不出卡（对位上游：schema 校验在权限确认之前——call-runner.ts:238 校验、
+	// :406 才等人确认）。参数声明带原文的工具（einoext MCP 新面）入参过不了原文 schema
+	// 时不进判定、不挂起，直接交给内层链：Guard 照常计同参次数、ErrFeed 转信封、
+	// validateTool 以同一份校验回喂——模型看得见、可自纠，人不必为一次注定失败的调用
+	// 点批准。这里不自己写信封：自己写会绕过 Guard（模型反复发同一份不合法入参时拿不到
+	// repeat_note）。没有原文的工具预检恒放行，既有判定序不变。
+	// 位置：恢复态判定之后（挂起过的调用不走这里——入参在挂起前就验过，重放只按人的
+	// 决议，T7b 的不变量）、首次调用判定之前（ArgsSkip / 免审直落的调用同样要过预检）。
+	if mid.RawSchemaCheck(a.params, args) != nil {
+		return a.t.Invoke(ctx, args)
 	}
 	forced := false
 	if func() bool { // 参数级强制（T6 按人变体优先）：豁免路径全数让位
@@ -328,7 +340,8 @@ func (a *approvalTool) resume(ctx context.Context, args json.RawMessage, saved a
 // WrapTools 组装期包装：全量工具内层套 validate（入参 schema 子集校验）+
 // errFeed（业务错误/校验失败回喂模型）+ guard（防死循环/硬上限）；写工具按
 // 模式再套审批 wrapper，读工具裸传。挂起哨兵（*contract.Suspend）经 errFeed
-// 直通（ask_user 同构——包装链不吞挂起信号，故无需裸传名单）。
+// 直通（ask_user 同构——包装链不吞挂起信号，故无需裸传名单）。写工具的参数声明
+// 登记到审批 wrapper：带原文时审批前先预检入参（见 approvalTool.Invoke）。
 func WrapTools(ts []contract.Tool, src DecisionSource, mode string, cfg ApprovalConfig) []contract.Tool {
 	out := make([]contract.Tool, 0, len(ts))
 	for _, t := range ts {
@@ -338,7 +351,7 @@ func WrapTools(ts []contract.Tool, src DecisionSource, mode string, cfg Approval
 			out = append(out, fed)
 			continue
 		}
-		at := &approvalTool{t: fed, src: src, mode: mode, opName: name, cfg: cfg}
+		at := &approvalTool{t: fed, src: src, mode: mode, opName: name, cfg: cfg, params: paramsOf(t)}
 		// diff 载荷探测在未包装的原始工具 t 上做——fed/Guard 包装会隐藏可选接口
 		if dp, ok := t.(contract.DiffProvider); ok {
 			at.diff = dp.ApprovalDiff
@@ -346,4 +359,12 @@ func WrapTools(ts []contract.Tool, src DecisionSource, mode string, cfg Approval
 		out = append(out, at)
 	}
 	return out
+}
+
+// paramsOf 工具的参数声明（Info 为 nil 的工具 = 无声明，不预检）。
+func paramsOf(t contract.Tool) *contract.Schema {
+	if info := t.Info(); info != nil {
+		return info.Params
+	}
+	return nil
 }

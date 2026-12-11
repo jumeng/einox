@@ -15,6 +15,11 @@ package mid
 // 指针字段标 required（指针+omitempty 被排除），与「零值可接受」的工具语义
 // 普遍不符（ask_user options.value 缺省即用 label——既有测试即此形态，
 // required 校验必误伤）；缺必填由 typed 反序列化类型面与工具自身语义兜底。
+//
+// 带原文的参数声明（einoext MCP 新面登记 Schema.Raw）不走上面的子集，按原文
+// 校验（rawschema.go——对位上游 validateJsonSchemaValue：required / type 数组 /
+// additionalProperties 在原文里都是真的）。上面的子集纪律与 required 豁免只管
+// 没有原文的工具（全部内置工具、legacy 路径）。
 
 import (
 	"context"
@@ -95,12 +100,29 @@ func (w *validateTool) Info() *contract.ToolInfo { return w.t.Info() }
 // Invoke 先校验后执行；校验失败直接返回错误（不经工具——参数不合法时
 // 工具不该被触达）。
 func (w *validateTool) Invoke(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
-	if sc := w.t.Info(); sc != nil && sc.Params != nil {
+	if info := w.t.Info(); info != nil && info.Params != nil {
+		// 带原文（einoext MCP 新面）：按原文校验，取代下面的投影子集——原文就是模型看到
+		// 的那一份 schema，required / type 数组 / additionalProperties 都是真的；两者并跑
+		// 只会出重复或互相矛盾的报错。原文没有 / 解不出 → 投影子集（既有路径逐字节不变）。
+		if s := rawSchemaOf(info.Params); s != nil {
+			v, err := decodeOrderedJSON(args)
+			if err != nil {
+				var v any
+				if uerr := json.Unmarshal(args, &v); uerr != nil {
+					err = uerr // 报错文案与投影路径同源
+				}
+				return nil, fmt.Errorf("参数不是合法 JSON：%w", err)
+			}
+			if err := rawCheckError(v, s); err != nil {
+				return nil, err
+			}
+			return w.t.Invoke(ctx, args)
+		}
 		var v any
 		if err := json.Unmarshal(args, &v); err != nil {
 			return nil, fmt.Errorf("参数不是合法 JSON：%w", err)
 		}
-		if errs := validateValue("params", v, sc.Params); len(errs) > 0 {
+		if errs := validateValue("params", v, info.Params); len(errs) > 0 {
 			return nil, fmt.Errorf("参数校验未过：%s", strings.Join(errs, "；"))
 		}
 	}

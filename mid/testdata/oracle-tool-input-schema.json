@@ -1,0 +1,1053 @@
+[
+  {
+    "name": "空 schema·对象值",
+    "schema": "{}",
+    "value": "{\"a\":1}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "空 schema·null",
+    "schema": "{}",
+    "value": "null",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "只有未知关键字·不设防",
+    "schema": "{\"title\":\"t\",\"$schema\":\"x\"}",
+    "value": "5",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type string·字符串",
+    "schema": "{\"type\":\"string\"}",
+    "value": "\"s\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type string·数字",
+    "schema": "{\"type\":\"string\"}",
+    "value": "5",
+    "valid": false,
+    "errors": [
+      "$ must be string"
+    ]
+  },
+  {
+    "name": "type string·null",
+    "schema": "{\"type\":\"string\"}",
+    "value": "null",
+    "valid": false,
+    "errors": [
+      "$ must be string"
+    ]
+  },
+  {
+    "name": "type integer·整数",
+    "schema": "{\"type\":\"integer\"}",
+    "value": "3",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type integer·1.0",
+    "schema": "{\"type\":\"integer\"}",
+    "value": "1.0",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type integer·小数",
+    "schema": "{\"type\":\"integer\"}",
+    "value": "1.5",
+    "valid": false,
+    "errors": [
+      "$ must be integer"
+    ]
+  },
+  {
+    "name": "type integer·负整数",
+    "schema": "{\"type\":\"integer\"}",
+    "value": "-7",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type integer·大整数 2^53",
+    "schema": "{\"type\":\"integer\"}",
+    "value": "9007199254740992",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type integer·超出精确范围的整数",
+    "schema": "{\"type\":\"integer\"}",
+    "value": "9007199254740993",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type integer·指数记法",
+    "schema": "{\"type\":\"integer\"}",
+    "value": "1e2",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type integer·字符串",
+    "schema": "{\"type\":\"integer\"}",
+    "value": "\"3\"",
+    "valid": false,
+    "errors": [
+      "$ must be integer"
+    ]
+  },
+  {
+    "name": "type number·整数",
+    "schema": "{\"type\":\"number\"}",
+    "value": "3",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type number·字符串",
+    "schema": "{\"type\":\"number\"}",
+    "value": "\"3\"",
+    "valid": false,
+    "errors": [
+      "$ must be number"
+    ]
+  },
+  {
+    "name": "type boolean",
+    "schema": "{\"type\":\"boolean\"}",
+    "value": "true",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type boolean·0",
+    "schema": "{\"type\":\"boolean\"}",
+    "value": "0",
+    "valid": false,
+    "errors": [
+      "$ must be boolean"
+    ]
+  },
+  {
+    "name": "type null·null",
+    "schema": "{\"type\":\"null\"}",
+    "value": "null",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type null·字符串 null",
+    "schema": "{\"type\":\"null\"}",
+    "value": "\"null\"",
+    "valid": false,
+    "errors": [
+      "$ must be null"
+    ]
+  },
+  {
+    "name": "type object·对象",
+    "schema": "{\"type\":\"object\"}",
+    "value": "{}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type object·数组",
+    "schema": "{\"type\":\"object\"}",
+    "value": "[]",
+    "valid": false,
+    "errors": [
+      "$ must be object"
+    ]
+  },
+  {
+    "name": "type array·数组",
+    "schema": "{\"type\":\"array\"}",
+    "value": "[1]",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type 数组·可空字符串·null",
+    "schema": "{\"type\":[\"string\",\"null\"]}",
+    "value": "null",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type 数组·可空字符串·数字",
+    "schema": "{\"type\":[\"string\",\"null\"]}",
+    "value": "5",
+    "valid": false,
+    "errors": [
+      "$ must be string or null"
+    ]
+  },
+  {
+    "name": "type 数组·混合·对象",
+    "schema": "{\"type\":[\"string\",\"object\"]}",
+    "value": "{\"a\":1}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type 未知类型名·不设防",
+    "schema": "{\"type\":\"any\"}",
+    "value": "[1]",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type 非字符串非数组·不设防",
+    "schema": "{\"type\":5}",
+    "value": "\"x\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type null 字面量·不设防",
+    "schema": "{\"type\":null}",
+    "value": "\"x\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "const 字符串·相等",
+    "schema": "{\"const\":\"fixed\"}",
+    "value": "\"fixed\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "const 字符串·不等",
+    "schema": "{\"const\":\"fixed\"}",
+    "value": "\"other\"",
+    "valid": false,
+    "errors": [
+      "$ must be \"fixed\""
+    ]
+  },
+  {
+    "name": "const 数字·1 对 1.0",
+    "schema": "{\"const\":1}",
+    "value": "1.0",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "const 数字·不等",
+    "schema": "{\"const\":1}",
+    "value": "2",
+    "valid": false,
+    "errors": [
+      "$ must be 1"
+    ]
+  },
+  {
+    "name": "const 数字·负零对零(Object.is 区分)",
+    "schema": "{\"const\":0}",
+    "value": "-0",
+    "valid": false,
+    "errors": [
+      "$ must be 0"
+    ]
+  },
+  {
+    "name": "const null",
+    "schema": "{\"const\":null}",
+    "value": "null",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "const false 对 0",
+    "schema": "{\"const\":false}",
+    "value": "0",
+    "valid": false,
+    "errors": [
+      "$ must be false"
+    ]
+  },
+  {
+    "name": "const 对象·恒不等",
+    "schema": "{\"const\":{\"a\":1}}",
+    "value": "{\"a\":1}",
+    "valid": false,
+    "errors": [
+      "$ must be {\"a\":1}"
+    ]
+  },
+  {
+    "name": "const 数组·恒不等",
+    "schema": "{\"const\":[1]}",
+    "value": "[1]",
+    "valid": false,
+    "errors": [
+      "$ must be [1]"
+    ]
+  },
+  {
+    "name": "const 与 type 同时失败·两条都报",
+    "schema": "{\"const\":\"x\",\"type\":\"string\"}",
+    "value": "5",
+    "valid": false,
+    "errors": [
+      "$ must be \"x\"",
+      "$ must be string"
+    ]
+  },
+  {
+    "name": "const 在值不在·不校验",
+    "schema": "{\"type\":\"object\",\"properties\":{\"c\":{\"const\":\"x\"}},\"required\":[\"c\"]}",
+    "value": "{}",
+    "valid": false,
+    "errors": [
+      "$.c is required"
+    ]
+  },
+  {
+    "name": "enum 字符串",
+    "schema": "{\"enum\":[\"a\",\"b\"]}",
+    "value": "\"b\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "enum 字符串·不在",
+    "schema": "{\"enum\":[\"a\",\"b\"]}",
+    "value": "\"c\"",
+    "valid": false,
+    "errors": [
+      "$ must be one of \"a\", \"b\""
+    ]
+  },
+  {
+    "name": "enum 数字",
+    "schema": "{\"enum\":[1,2,3]}",
+    "value": "2",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "enum 含 null",
+    "schema": "{\"enum\":[\"x\",null]}",
+    "value": "null",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "enum 空数组·恒不在",
+    "schema": "{\"enum\":[]}",
+    "value": "\"a\"",
+    "valid": false,
+    "errors": [
+      "$ must be one of "
+    ]
+  },
+  {
+    "name": "enum 非数组·忽略",
+    "schema": "{\"enum\":\"a\"}",
+    "value": "\"z\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "enum 含对象·对象值恒不等",
+    "schema": "{\"enum\":[{\"a\":1},\"s\"]}",
+    "value": "{\"a\":1}",
+    "valid": false,
+    "errors": [
+      "$ must be one of {\"a\":1}, \"s\""
+    ]
+  },
+  {
+    "name": "enum 小数与科学记法的文案",
+    "schema": "{\"enum\":[0.5,1e21,1e-7]}",
+    "value": "\"z\"",
+    "valid": false,
+    "errors": [
+      "$ must be one of 0.5, 1e+21, 1e-7"
+    ]
+  },
+  {
+    "name": "enum 与 type 同时失败·两条都报",
+    "schema": "{\"enum\":[\"x\"],\"type\":\"string\"}",
+    "value": "5",
+    "valid": false,
+    "errors": [
+      "$ must be one of \"x\"",
+      "$ must be string"
+    ]
+  },
+  {
+    "name": "oneOf 恰一",
+    "schema": "{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}]}",
+    "value": "\"s\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "oneOf 零个",
+    "schema": "{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}]}",
+    "value": "1.5",
+    "valid": false,
+    "errors": [
+      "$ must match exactly one oneOf schema, matched 0"
+    ]
+  },
+  {
+    "name": "oneOf 两个",
+    "schema": "{\"oneOf\":[{\"type\":\"number\"},{\"type\":\"integer\"}]}",
+    "value": "1",
+    "valid": false,
+    "errors": [
+      "$ must match exactly one oneOf schema, matched 2"
+    ]
+  },
+  {
+    "name": "oneOf 元素非对象·整段忽略",
+    "schema": "{\"oneOf\":[{\"type\":\"string\"},5]}",
+    "value": "1.5",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "oneOf 命中后不看兄弟关键字",
+    "schema": "{\"oneOf\":[{\"type\":\"string\"}],\"minLength\":5}",
+    "value": "\"a\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "oneOf 嵌套 oneOf",
+    "schema": "{\"oneOf\":[{\"oneOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}]},{\"type\":\"boolean\"}]}",
+    "value": "1.5",
+    "valid": false,
+    "errors": [
+      "$ must match exactly one oneOf schema, matched 0"
+    ]
+  },
+  {
+    "name": "required 缺",
+    "schema": "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\"}},\"required\":[\"mode\"]}",
+    "value": "{}",
+    "valid": false,
+    "errors": [
+      "$.mode is required"
+    ]
+  },
+  {
+    "name": "required 在",
+    "schema": "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\"}},\"required\":[\"mode\"]}",
+    "value": "{\"mode\":\"fast\"}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "required 在但值为 null·按属性 schema 校验",
+    "schema": "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\"}},\"required\":[\"mode\"]}",
+    "value": "{\"mode\":null}",
+    "valid": false,
+    "errors": [
+      "$.mode must be string"
+    ]
+  },
+  {
+    "name": "required 键不在 properties·照报 is required(另有一份给 UI 的 issue)",
+    "schema": "{\"type\":\"object\",\"required\":[\"gone\"]}",
+    "value": "{}",
+    "valid": false,
+    "errors": [
+      "$.gone is required"
+    ]
+  },
+  {
+    "name": "required 非字符串项被滤掉",
+    "schema": "{\"type\":\"object\",\"required\":[1,\"mode\"]}",
+    "value": "{}",
+    "valid": false,
+    "errors": [
+      "$.mode is required"
+    ]
+  },
+  {
+    "name": "required 非数组·忽略",
+    "schema": "{\"type\":\"object\",\"required\":\"mode\"}",
+    "value": "{}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "properties 非对象·忽略",
+    "schema": "{\"type\":\"object\",\"properties\":5,\"required\":[]}",
+    "value": "{\"a\":1}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "嵌套属性递归·路径",
+    "schema": "{\"type\":\"object\",\"properties\":{\"meta\":{\"type\":\"object\",\"properties\":{\"labels\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"labels\"]}}}",
+    "value": "{\"meta\":{}}",
+    "valid": false,
+    "errors": [
+      "$.meta.labels is required"
+    ]
+  },
+  {
+    "name": "嵌套属性递归·深层路径",
+    "schema": "{\"type\":\"object\",\"properties\":{\"meta\":{\"type\":\"object\",\"properties\":{\"labels\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"labels\"]}}}",
+    "value": "{\"meta\":{\"labels\":{\"k\":1}}}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "属性 schema 非对象·跳过",
+    "schema": "{\"type\":\"object\",\"properties\":{\"free\":true,\"choice\":5}}",
+    "value": "{\"free\":\"x\",\"choice\":[1]}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "多条违规·errors 顺序 = required → properties 插入序 → additionalProperties",
+    "schema": "{\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"string\"},\"a\":{\"type\":\"integer\"},\"c\":{\"type\":\"boolean\"}},\"required\":[\"c\",\"zz\"],\"additionalProperties\":false}",
+    "value": "{\"b\":1,\"a\":\"x\",\"extra2\":1,\"extra1\":1}",
+    "valid": false,
+    "errors": [
+      "$.c is required",
+      "$.zz is required",
+      "$.b must be string",
+      "$.a must be integer",
+      "$.extra2 is not allowed",
+      "$.extra1 is not allowed"
+    ]
+  },
+  {
+    "name": "additionalProperties false·多余键按值键序报(JS 整数键在前)",
+    "schema": "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}},\"additionalProperties\":false}",
+    "value": "{\"9\":1,\"b\":1,\"1\":1,\"a\":\"s\"}",
+    "valid": false,
+    "errors": [
+      "$.1 is not allowed",
+      "$.9 is not allowed",
+      "$.b is not allowed"
+    ]
+  },
+  {
+    "name": "additionalProperties 为 schema·不设防",
+    "schema": "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}},\"additionalProperties\":{\"type\":\"string\"}}",
+    "value": "{\"zz\":5}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "additionalProperties true·不设防",
+    "schema": "{\"type\":\"object\",\"additionalProperties\":true}",
+    "value": "{\"zz\":5}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "整数样键的属性遍历序",
+    "schema": "{\"type\":\"object\",\"properties\":{\"b\":{\"type\":\"string\"},\"1\":{\"type\":\"integer\"},\"a\":{\"type\":\"boolean\"}}}",
+    "value": "{\"b\":1,\"1\":\"x\",\"a\":\"y\"}",
+    "valid": false,
+    "errors": [
+      "$.1 must be integer",
+      "$.b must be string",
+      "$.a must be boolean"
+    ]
+  },
+  {
+    "name": "根层对非对象值",
+    "schema": "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\"}},\"required\":[\"a\"]}",
+    "value": "\"not-an-object\"",
+    "valid": false,
+    "errors": [
+      "$ must be object"
+    ]
+  },
+  {
+    "name": "根层对数组值",
+    "schema": "{\"type\":\"object\",\"required\":[\"a\"]}",
+    "value": "[]",
+    "valid": false,
+    "errors": [
+      "$ must be object"
+    ]
+  },
+  {
+    "name": "根层对 null",
+    "schema": "{\"type\":\"object\",\"required\":[\"a\"]}",
+    "value": "null",
+    "valid": false,
+    "errors": [
+      "$ must be object"
+    ]
+  },
+  {
+    "name": "数组 minItems",
+    "schema": "{\"type\":\"array\",\"minItems\":1}",
+    "value": "[]",
+    "valid": false,
+    "errors": [
+      "$ must contain at least 1 items"
+    ]
+  },
+  {
+    "name": "数组 maxItems",
+    "schema": "{\"type\":\"array\",\"maxItems\":2}",
+    "value": "[1,2,3]",
+    "valid": false,
+    "errors": [
+      "$ must contain at most 2 items"
+    ]
+  },
+  {
+    "name": "数组 items 递归·下标路径",
+    "schema": "{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"v\":{\"type\":\"integer\"}},\"required\":[\"v\"]}}",
+    "value": "[{\"v\":1},{},{\"v\":\"x\"}]",
+    "valid": false,
+    "errors": [
+      "$[1].v is required",
+      "$[2].v must be integer"
+    ]
+  },
+  {
+    "name": "数组 items 数组形·忽略",
+    "schema": "{\"type\":\"array\",\"items\":[{\"type\":\"string\"}]}",
+    "value": "[1,2]",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "数组 items 布尔 schema·忽略",
+    "schema": "{\"type\":\"array\",\"items\":true}",
+    "value": "[1]",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "数组嵌套数组·路径",
+    "schema": "{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}}",
+    "value": "[[1,\"a\"]]",
+    "valid": false,
+    "errors": [
+      "$[0][1] must be integer"
+    ]
+  },
+  {
+    "name": "非数组值遇 minItems·不设防",
+    "schema": "{\"minItems\":1}",
+    "value": "\"not array\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "minLength ASCII",
+    "schema": "{\"type\":\"string\",\"minLength\":3}",
+    "value": "\"ab\"",
+    "valid": false,
+    "errors": [
+      "$ must be at least 3 characters"
+    ]
+  },
+  {
+    "name": "maxLength ASCII",
+    "schema": "{\"type\":\"string\",\"maxLength\":2}",
+    "value": "\"abc\"",
+    "valid": false,
+    "errors": [
+      "$ must be at most 2 characters"
+    ]
+  },
+  {
+    "name": "maxLength·emoji 算 2 个码元",
+    "schema": "{\"type\":\"string\",\"maxLength\":2}",
+    "value": "\"😀😀\"",
+    "valid": false,
+    "errors": [
+      "$ must be at most 2 characters"
+    ]
+  },
+  {
+    "name": "minLength·中文 BMP 算 1",
+    "schema": "{\"type\":\"string\",\"minLength\":3}",
+    "value": "\"中文\"",
+    "valid": false,
+    "errors": [
+      "$ must be at least 3 characters"
+    ]
+  },
+  {
+    "name": "minLength 非数字·忽略",
+    "schema": "{\"type\":\"string\",\"minLength\":\"3\"}",
+    "value": "\"\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "长度约束遇数字值·不设防",
+    "schema": "{\"minLength\":3}",
+    "value": "5",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "minimum",
+    "schema": "{\"type\":\"number\",\"minimum\":1}",
+    "value": "0.5",
+    "valid": false,
+    "errors": [
+      "$ must be >= 1"
+    ]
+  },
+  {
+    "name": "maximum",
+    "schema": "{\"type\":\"number\",\"maximum\":10}",
+    "value": "10.5",
+    "valid": false,
+    "errors": [
+      "$ must be <= 10"
+    ]
+  },
+  {
+    "name": "边界相等·通过",
+    "schema": "{\"type\":\"number\",\"minimum\":1,\"maximum\":10}",
+    "value": "1",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "minimum 非数字·忽略",
+    "schema": "{\"type\":\"number\",\"minimum\":\"1\"}",
+    "value": "0",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "数值边界遇字符串值·不设防",
+    "schema": "{\"minimum\":1}",
+    "value": "\"0\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "超出 float64 的数·JS 解析成 Infinity",
+    "schema": "{\"type\":\"number\"}",
+    "value": "1e400",
+    "valid": false,
+    "errors": [
+      "$ must be number"
+    ]
+  },
+  {
+    "name": "anyOf 不认",
+    "schema": "{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"integer\"}]}",
+    "value": "1.5",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "allOf 不认",
+    "schema": "{\"allOf\":[{\"type\":\"string\"}]}",
+    "value": "5",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "$ref 不解析",
+    "schema": "{\"$ref\":\"#/$defs/x\",\"$defs\":{\"x\":{\"type\":\"string\"}}}",
+    "value": "5",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "format / pattern / uniqueItems / multipleOf 不认",
+    "schema": "{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^a\",\"uniqueItems\":true,\"multipleOf\":2}",
+    "value": "\"zzz\"",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "default 不参与校验",
+    "schema": "{\"type\":\"object\",\"properties\":{\"mode\":{\"type\":\"string\",\"default\":\"fast\"}}}",
+    "value": "{}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "echo·合法",
+    "schema": "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
+    "value": "{\"text\":\"hello\"}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "echo·缺 text",
+    "schema": "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
+    "value": "{}",
+    "valid": false,
+    "errors": [
+      "$.text is required"
+    ]
+  },
+  {
+    "name": "echo·带未声明的键(线上没有 additionalProperties:false)·合法",
+    "schema": "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}",
+    "value": "{\"text\":\"a\",\"x\":1}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "nullable·q 为 null",
+    "schema": "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"q\"]}",
+    "value": "{\"q\":null}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "nullable·缺 q",
+    "schema": "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"q\"]}",
+    "value": "{}",
+    "valid": false,
+    "errors": [
+      "$.q is required"
+    ]
+  },
+  {
+    "name": "nullable·q 为数字",
+    "schema": "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":[\"string\",\"null\"]}},\"required\":[\"q\"]}",
+    "value": "{\"q\":5}",
+    "valid": false,
+    "errors": [
+      "$.q must be string or null"
+    ]
+  },
+  {
+    "name": "rich·合法",
+    "schema": "{\"type\":\"object\",\"properties\":{\"mode\":{\"default\":\"fast\",\"description\":\"模式\",\"type\":\"string\",\"enum\":[\"fast\",\"slow\"]},\"title\":{\"type\":\"string\",\"minLength\":1},\"n\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10},\"when\":{\"description\":\"可空字符串\",\"type\":[\"string\",\"null\"]},\"target\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"}},\"required\":[\"ref\"]}]},\"tags\":{\"minItems\":1,\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"meta\":{\"type\":\"object\",\"properties\":{\"labels\":{\"type\":\"object\",\"propertyNames\":{\"type\":\"string\"},\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"labels\"]},\"level\":{\"anyOf\":[{\"type\":\"number\",\"const\":1},{\"type\":\"number\",\"const\":2},{\"type\":\"number\",\"const\":3}]}},\"required\":[\"title\"],\"additionalProperties\":false}",
+    "value": "{\"title\":\"t\",\"mode\":\"slow\",\"n\":5,\"when\":null,\"tags\":[\"a\"],\"meta\":{\"labels\":{\"k\":\"v\"}},\"level\":3}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "rich·缺 title 且有多余键",
+    "schema": "{\"type\":\"object\",\"properties\":{\"mode\":{\"default\":\"fast\",\"description\":\"模式\",\"type\":\"string\",\"enum\":[\"fast\",\"slow\"]},\"title\":{\"type\":\"string\",\"minLength\":1},\"n\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10},\"when\":{\"description\":\"可空字符串\",\"type\":[\"string\",\"null\"]},\"target\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"}},\"required\":[\"ref\"]}]},\"tags\":{\"minItems\":1,\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"meta\":{\"type\":\"object\",\"properties\":{\"labels\":{\"type\":\"object\",\"propertyNames\":{\"type\":\"string\"},\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"labels\"]},\"level\":{\"anyOf\":[{\"type\":\"number\",\"const\":1},{\"type\":\"number\",\"const\":2},{\"type\":\"number\",\"const\":3}]}},\"required\":[\"title\"],\"additionalProperties\":false}",
+    "value": "{\"mode\":\"fast\",\"oops\":1}",
+    "valid": false,
+    "errors": [
+      "$.title is required",
+      "$.oops is not allowed"
+    ]
+  },
+  {
+    "name": "rich·逐项违规",
+    "schema": "{\"type\":\"object\",\"properties\":{\"mode\":{\"default\":\"fast\",\"description\":\"模式\",\"type\":\"string\",\"enum\":[\"fast\",\"slow\"]},\"title\":{\"type\":\"string\",\"minLength\":1},\"n\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10},\"when\":{\"description\":\"可空字符串\",\"type\":[\"string\",\"null\"]},\"target\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"}},\"required\":[\"ref\"]}]},\"tags\":{\"minItems\":1,\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"meta\":{\"type\":\"object\",\"properties\":{\"labels\":{\"type\":\"object\",\"propertyNames\":{\"type\":\"string\"},\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"labels\"]},\"level\":{\"anyOf\":[{\"type\":\"number\",\"const\":1},{\"type\":\"number\",\"const\":2},{\"type\":\"number\",\"const\":3}]}},\"required\":[\"title\"],\"additionalProperties\":false}",
+    "value": "{\"title\":\"\",\"n\":0,\"when\":5,\"tags\":[],\"meta\":{},\"level\":5,\"target\":true}",
+    "valid": false,
+    "errors": [
+      "$.title must be at least 1 characters",
+      "$.n must be >= 1",
+      "$.when must be string or null",
+      "$.tags must contain at least 1 items",
+      "$.meta.labels is required"
+    ]
+  },
+  {
+    "name": "rich·target 的 anyOf 不认·对象分支缺 ref 也合法",
+    "schema": "{\"type\":\"object\",\"properties\":{\"mode\":{\"default\":\"fast\",\"description\":\"模式\",\"type\":\"string\",\"enum\":[\"fast\",\"slow\"]},\"title\":{\"type\":\"string\",\"minLength\":1},\"n\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":10},\"when\":{\"description\":\"可空字符串\",\"type\":[\"string\",\"null\"]},\"target\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"object\",\"properties\":{\"ref\":{\"type\":\"string\"}},\"required\":[\"ref\"]}]},\"tags\":{\"minItems\":1,\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"meta\":{\"type\":\"object\",\"properties\":{\"labels\":{\"type\":\"object\",\"propertyNames\":{\"type\":\"string\"},\"additionalProperties\":{\"type\":\"string\"}}},\"required\":[\"labels\"]},\"level\":{\"anyOf\":[{\"type\":\"number\",\"const\":1},{\"type\":\"number\",\"const\":2},{\"type\":\"number\",\"const\":3}]}},\"required\":[\"title\"],\"additionalProperties\":false}",
+    "value": "{\"title\":\"t\",\"target\":{\"other\":1}}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "rich·空 required 数组形态(mcp-go 再序列化)·合法",
+    "schema": "{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[]}",
+    "value": "{\"text\":\"hello\"}",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type 数组里嵌数组·标签按 String() 展开",
+    "schema": "{\"type\":[[\"string\"]]}",
+    "value": "5",
+    "valid": false,
+    "errors": [
+      "$ must be string"
+    ]
+  },
+  {
+    "name": "type 数组混入嵌套数组·标签逐项 String()",
+    "schema": "{\"type\":[\"string\",[\"integer\"]]}",
+    "value": "1.5",
+    "valid": false,
+    "errors": [
+      "$ must be string or integer"
+    ]
+  },
+  {
+    "name": "type 数组里有非字符串项·该项恒匹配",
+    "schema": "{\"type\":[\"string\",5]}",
+    "value": "true",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "type 空数组·恒不匹配、标签为空",
+    "schema": "{\"type\":[]}",
+    "value": "\"x\"",
+    "valid": false,
+    "errors": [
+      "$ must be "
+    ]
+  },
+  {
+    "name": "const 超出 float64 的数·文案按 JSON.stringify 给 null",
+    "schema": "{\"const\":1e400}",
+    "value": "1",
+    "valid": false,
+    "errors": [
+      "$ must be null"
+    ]
+  },
+  {
+    "name": "const 超出 float64 的数·两侧都是 Infinity·相等",
+    "schema": "{\"const\":1e400}",
+    "value": "1e400",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "enum 含超出 float64 的数·文案",
+    "schema": "{\"enum\":[1e400,2]}",
+    "value": "3",
+    "valid": false,
+    "errors": [
+      "$ must be one of null, 2"
+    ]
+  },
+  {
+    "name": "const 大整数·两侧按 double 相等",
+    "schema": "{\"const\":9007199254740993}",
+    "value": "9007199254740992",
+    "valid": true,
+    "errors": []
+  },
+  {
+    "name": "const 大整数的文案·按 double 的最短往返印",
+    "schema": "{\"const\":9007199254740993}",
+    "value": "1",
+    "valid": false,
+    "errors": [
+      "$ must be 9007199254740992"
+    ]
+  },
+  {
+    "name": "minimum 科学记法的文案",
+    "schema": "{\"minimum\":1e-7}",
+    "value": "0",
+    "valid": false,
+    "errors": [
+      "$ must be >= 1e-7"
+    ]
+  },
+  {
+    "name": "minLength 小数的文案",
+    "schema": "{\"minLength\":2.5}",
+    "value": "\"a\"",
+    "valid": false,
+    "errors": [
+      "$ must be at least 2.5 characters"
+    ]
+  },
+  {
+    "name": "maxItems 负零的文案·印成 0",
+    "schema": "{\"type\":\"array\",\"maxItems\":-0}",
+    "value": "[1]",
+    "valid": false,
+    "errors": [
+      "$ must contain at most 0 items"
+    ]
+  },
+  {
+    "name": "整数样键按数值升序(10 排在 9 之后,不是字典序)",
+    "schema": "{\"type\":\"object\",\"additionalProperties\":false}",
+    "value": "{\"10\":1,\"9\":1,\"2\":1}",
+    "valid": false,
+    "errors": [
+      "$.2 is not allowed",
+      "$.9 is not allowed",
+      "$.10 is not allowed"
+    ]
+  },
+  {
+    "name": "下标上界 2^32−1 不是下标(排在字符串键的 creation order 里)",
+    "schema": "{\"type\":\"object\",\"additionalProperties\":false}",
+    "value": "{\"4294967294\":1,\"a\":1,\"4294967295\":1}",
+    "valid": false,
+    "errors": [
+      "$.4294967294 is not allowed",
+      "$.a is not allowed",
+      "$.4294967295 is not allowed"
+    ]
+  },
+  {
+    "name": "重复键取后者、位置按首次出现",
+    "schema": "{\"type\":\"object\",\"additionalProperties\":false}",
+    "value": "{\"b\":1,\"b\":2,\"a\":1}",
+    "valid": false,
+    "errors": [
+      "$.b is not allowed",
+      "$.a is not allowed"
+    ]
+  },
+  {
+    "name": "oneOf 空数组·恒不命中",
+    "schema": "{\"oneOf\":[]}",
+    "value": "\"s\"",
+    "valid": false,
+    "errors": [
+      "$ must match exactly one oneOf schema, matched 0"
+    ]
+  },
+  {
+    "name": "type 不匹配即止·不再看兄弟关键字",
+    "schema": "{\"type\":\"string\",\"minimum\":10}",
+    "value": "5",
+    "valid": false,
+    "errors": [
+      "$ must be string"
+    ]
+  },
+  {
+    "name": "const / enum / type 同时失败·按 const → enum → type 三条都报",
+    "schema": "{\"const\":\"x\",\"enum\":[\"y\"],\"type\":\"string\"}",
+    "value": "5",
+    "valid": false,
+    "errors": [
+      "$ must be \"x\"",
+      "$ must be one of \"y\"",
+      "$ must be string"
+    ]
+  },
+  {
+    "name": "数组·minItems → maxItems → items 的顺序",
+    "schema": "{\"type\":\"array\",\"minItems\":3,\"maxItems\":0,\"items\":{\"type\":\"integer\"}}",
+    "value": "[1.5]",
+    "valid": false,
+    "errors": [
+      "$ must contain at least 3 items",
+      "$ must contain at most 0 items",
+      "$[0] must be integer"
+    ]
+  }
+]
