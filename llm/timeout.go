@@ -111,15 +111,19 @@ func (t *timeoutModel) Stream(ctx context.Context, in []*schema.Message, opts ..
 	}
 
 	// 看门狗：周期巡检空闲；触发即发信号 + 取消 wctx（不写管道——单写者纪律）。
+	// 包级旋钮在 goroutine 起来之前读定：测试会把 idleTimeout 缩到百毫秒级、用例收尾时
+	// 再改回（timeout_test.go 的 setTimeouts），看门狗首行才去读就与那次写回并发——
+	// 全量门偶发 DATA RACE（race detector 实测）。读定之后看门狗只看局部变量。
+	idle := idleTimeout
 	go func() {
-		tk := time.NewTicker(idleTimeout / 4)
+		tk := time.NewTicker(idle / 4)
 		defer tk.Stop()
 		for {
 			select {
 			case <-wctx.Done():
 				return
 			case <-tk.C:
-				if time.Since(time.Unix(0, last.Load())) >= idleTimeout {
+				if time.Since(time.Unix(0, last.Load())) >= idle {
 					close(idleFired)
 					wcancel()
 					return
