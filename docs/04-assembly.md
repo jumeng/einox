@@ -12,20 +12,21 @@
 | `WorkspaceRoot` | ✅ | 会话工作区根（owner+sid 定位；`WorkspaceKeep` 声明的持久子区保留、其余任务收尾清理） |
 | `WorkspaceKeep` | | 任务收尾清理保留的工作区子目录（顶层目录名；空 = 全清。仓挂载类工具族归应用层〔`Tools` 内自装配，v0.3.x 历史实现可取〕，其挂载区经此栏声明持久） |
 | `WorkspaceProtect` | | 工作区写保护区（顶层目录名；注入 fsutil/applypatch 写面——delete_file 与补丁目标〔含 Move to〕命中即拒、读面不受影响，非法条目构造期即拒。命令面不在此栏——写的硬约束归 `Sandbox`） |
-| `Tools` | | 业务工具面（`func(SessionBrief) []contract.Tool`——入参含会话身份，多租户按 owner 裁剪工具面；nil = 无业务工具。闭包每轮求值、跨会话并发，应快速返回） |
+| `Tools` | | 业务工具面（`func(SessionBrief) []contract.Tool`——入参含会话身份，多租户按 owner 裁剪工具面；nil = 无业务工具。闭包每轮求值、跨会话并发，应快速返回。工具的参数声明可带 JSON Schema 原文 `Schema.Raw`——带原文即富关键字直达模型、入参按原文校验，见下「业务工具」） |
 | `ProcessTools` | | 进程级通用件——应用**选择加入**的基座件（时钟/网页抓取等） |
 | `SessionToolsOff` | | 排除的会话域工具族（todo/ask/plan/fs/cmd/patch；nil = 全挂零变化，未知名构造期即拒——fail-fast。裁 fs 族 = 放弃 reduction 外置换指针取回——超长工具结果只剩截断头尾） |
 | `ToolWrap` | | 工具包装缝（hitl 审批外层，主面与子代理面同挂——调用审计/结果脱敏/动态准入。只能收紧不能放宽：透传保留审批语义；拒绝以 `{"ok":false}` 信封回喂模型） |
-| `Hooks` | | 订阅式工具钩子（ToolWrap 之外最外层，主面与子代理面同挂——审计观察/策略拦截零样板订阅。`Pre` 返回 error = 拒绝信封回喂〔只能收紧不能放宽〕；`Post` 收工具原始返回与耗时——审批拒绝的调用也过钩子；Pre panic fail-closed 转拒绝、Post panic 记日志；nil/双空回调 = 零变化） |
+| `Hooks` | | 订阅式工具钩子（ToolWrap 之外最外层，主面与子代理面同挂——审计观察/策略拦截零样板订阅。`Pre` 返回 error = 拒绝信封回喂〔只能收紧不能放宽〕；`Post` 收工具原始返回与耗时——审批拒绝的调用也过钩子；Pre panic fail-closed 转拒绝、Post panic 记日志；nil/双空回调 = 零变化。**一次工具调用 Pre 只跑一次**：挂起续流的重放（审批 / 提问 / 计划，任何挂起）不重跑 Pre——Post 仍是两次〔挂起时以 Err=Suspend 观测一次、续流后以终局结果观测一次〕。载荷 `ToolHookCall` 带调用 id `CallID`〔这次调用的 tool call id，与 `tool_call` / `tool_result` 事件的 `call_id` 是同一个键——续流重放、重启后的 checkpoint 重放都是同一个 id；空 = 取不到；唯一性不由钩子面保证，跨消息 / 跨面可能撞名，做键要连 `Sess`〕与上下文回喂口 `AddContext(text)`〔Pre / Post 的回调里都能调，只在回调期间有效、回调返回后再调是 no-op；空 / 全空白忽略；回喂的文本在本轮下一次模型调用前作为一条 user 消息注入〔这批工具结果之后〕、经轮内消息序列入会话历史——史序 = 模型所见；多条以 `\n\n` 连成一条，按调用序排、同一调用 Pre 在前〕。回喂只开给主面——子代理面的调用、拓扑装配的 `AddContext` 为 nil；文本原样，前缀 / 包裹 / 上限 / 落盘归应用；不新增事件、不进会话事件流。边界：挂起前回喂的随执行体丢弃〔Pre 的上下文在审批挂起场景会丢；续流后由终局那次 Post 回喂的照常注入〕；回喂的 user 消息会成为清窗兜底 / 超窗重装配的裁剪点〔与 steering 注入同律〕） |
 | `NewModel` | | 模型构造口（缺省 `llm.NewChatModel`；测试注入 `llmtest` 假模型） |
 | `ImageResolve` | | 图片引用解析（nil = 图片不可用，含图请求即错误面） |
 | `SkillsDir` | | skill 物化目录（`func(SessionBrief) string`——按租户物化不同 skill 包；nil/空 = 不挂 skill middleware） |
 | `AgentsMD` | | AGENTS.md 注入清单（`func(SessionBrief) []string` 绝对路径按序注入；nil/空 = 不挂零变化。发现逻辑归应用——ZCode 双层形态即用户级文件先、工作区级文件后进清单；注入纪律归 eino agentsmd 中间件：transient 不入历史、@import 递归、挂 summarization 之后不被压缩） |
 | `AgentsMDMaxBytes` | | 注入字节预算（0 = 缺省 32KiB；超限余下文件跳过——防提示词面失控） |
-| `ContextBudget` | | 常驻上下文预算告警线（token；0 = 缺省关，`EINO_CONTEXT_BUDGET` 可覆盖——nil 纪律零配置零变化。推荐值 **8192**：Instruction + 常驻工具面〔业务+进程件+会话域件+spawn，名+描述+参数 schema〕合计超线发一张 harness_note〔Kind: budget，含分类账本〕+ 日志、不阻断；会话内只发一次。toolsearch 名单内不计——只有常驻面计费） |
-| `Approval` | | 审批配置（写工具名单/动作名/ArgsForce——业务内容；`ArgsForceBy` 为按说话人维度变体〔speakerID 取 ctx Operator=当轮说话人〕——只能收紧，按人豁免不做） |
+| `ContextBudget` | | 常驻上下文预算告警线（token；0 = 缺省关，`EINO_CONTEXT_BUDGET` 可覆盖——nil 纪律零配置零变化。推荐值 **8192**：Instruction + 常驻工具面〔业务+进程件+会话域件+spawn，名+描述+参数 schema〕合计超线发一张 harness_note〔Kind: budget，含分类账本〕+ 日志、不阻断；会话内只发一次。toolsearch 名单内不计——只有常驻面计费。参数 schema 按模型可见面计——带原文的〔`Schema.Raw`，目前只有 MCP 新面的工具〕用原文、其余用投影 JSON） |
+| `Approval` | | 审批配置（写工具名单/动作名/ArgsForce——业务内容；`ArgsForceBy` 为按说话人维度变体〔speakerID 取 ctx Operator=当轮说话人〕——只能收紧，按人豁免不做；`ArgsGrantSource` 为带入参的外部授权咨询〔装配走 `Options.ArgsGrantSource`，引擎绑成会话级闭包注入〕。续流重放只按人的决议、带原文的工具入参不合法不出卡——见下「审批名单」） |
 | `ApprovalRouter` | | 审批路由缝（T6 多参与者，nil = 不路由——全员可见谁先点谁决议）：挂起卡生成时裁决「问谁」，`target_id/name` 随卡 + 入会话域 pending target；判据归应用 |
 | `DecisionGuard` | | 决议校验缝（T6，nil = 不校验——应用自带认证时零变化）：卡有目标且决议带人时校验一致性，mismatch fail-closed 拒（防越权点批） |
+| `ArgsGrantSource` | | 带入参的外部授权咨询（`func(sess SessionBrief, tool string, args json.RawMessage) bool`；nil = 零变化 fail-closed）——只给工具名的旧缝 `WriteGrantSource`（`func(sess SessionBrief, tool string) bool`，v0.6.0 D11；同样 nil = 不咨询）的参数级变体。`args` = 这次调用的入参原文〔模型给的实参逐字，与 `ToolHookCall.Args`、审批观察点 `PermissionRequestEvent.Args` 是同一份；是副本——回调改它影响不到续流与事件〕；规则长什么样、怎么比归应用（各工具入参形状不同，基座不替应用挑字段）。咨询位置同旧缝：会话域授权之后、挂起之前，manual / plan / edit 回落三个分支；`ArgsForce` / `ArgsForceBy` 不被豁免；两个缝都设时任一放行即放行〔先问本缝，放行即短路〕。只在首次调用时咨询——挂起过的调用续流重放只按人的决议、不重算判定，一次调用一次咨询。配套查询面：挂起后 `Session.PendingItemArgs()`（见下「审批名单」） |
 | `SubAgents` | | spawn 子代理装配（nil = 不装配 spawn） |
 | `Topology` | | 确定性多 agent 拓扑（nil = 单 agent react 主线） |
 | `ToolSearchPolicy` | | 动态工具装载（nil = 全量常驻零变化） |
@@ -37,7 +38,7 @@
 | `Recall` | | 跨会话检索工具 `recall`（记忆拉通道，opt-in——模型可读本 owner 历史会话摘要，新能力面装配即知情决策；false = 不装配零变化） |
 | `TurnEpilogue` | | 轮收尾交接钩子（记忆写通道；自然收束每轮触发、载荷与 session_end 同源。应用把摘要追加进 owner 域记忆 markdown、经 `AgentsMD` 清单注入即成读写环——文件格式/脱敏/追加式并发约定见 findings 记忆设计文档，仓外笔记不随仓分发） |
 | `TurnBackup` | | 逐轮变更自动备份（`*TurnBackupConfig`，nil = 零变化——ctx 无写上报器、零事件零写盘）：写工具（`apply_patch` / `edit_file` / `delete_file`）经 ctx 上报每笔成功写的前后映像 → 逐笔落进会话域待定稿区 `sessions/<sid>/turn-backups/pending/`（崩溃 / 挂起 / 中断不丢）→ 轮收束定稿（`turn_backup` 事件，备份 id = 事件 ID；审批续流不拆轮）→ `TurnBackups` / `TurnFileChanges` / `RewindPreview` / `ApplyRewind`（文件级撤销）。策略字段：`MaxTurns`（0 = 20）、`MaxFileBytes`（0 = 1 MiB，超限不存内容）、`ShellDiff`（`run_command` 前后工作区 stat 差分——只取路径，回退时列 `bash_ignored`；默认关）、`MaxScanFiles`（0 = 20000）。判定词表对位上游：`external_modified` / `file_read_failed` / `unsupported_checkpoint` / `checkpoint_unreadable`，一个 unsafe 即整体不应用；应用多一道空闲闸；应用时重算计划、补偿日志先行、失败逆序恢复；成功记 `turn_backup_reverted`。语义全貌见 `engine/turnbackup.go` |
-| `LifecycleHooks` | | 生命周期钩子（`*LifecycleHooksConfig`，nil = 零变化）：四个触点——`OnSessionStart`〔本会话对象的首个 Run 报 startup / resume、每次压缩后报 compact；返回的上下文原样作为 user 消息入史〔不 Record 事件〕，与可见范围内最近一份逐字相同时不重复追加〕、`OnUserPromptSubmit`〔模型调用前，仅人类输入轮；`Prevent` = 本轮不发起模型请求、以 `Reason` 为回复直接收束，`AdditionalContext` 追加在本轮用户消息之后〕、`OnPermissionRequest`〔审批卡发出前的观察点，只看不可改〕、`OnTurnEnd`〔**每个执行体收尾都触发**，`Reason` = natural / interrupted / stopped / error——与 `TurnEpilogue` 的分工：后者只在自然收束触发、是记忆写通道的既有契约；仅 natural 收束可续行〔`Continue` + 非空 `Context`，一个人类轮上限 `MaxStopContinuations`=3〕——续行是系统注入的非人类轮，不经 `OnUserPromptSubmit`、不获 direct-human 权威，且先于 goal 自动续行〕。ctx = 运行取消面（回调期间用户停止即取消、返回值作废）；钩子 panic 由引擎兜底（`OnUserPromptSubmit` panic 按 fail-closed 阻断，其余无效果）。子代理面〔spawn / 拓扑〕不产生生命周期事件；挂起、会话删除、挂起超时不触发 `OnTurnEnd` |
+| `LifecycleHooks` | | 生命周期钩子（`*LifecycleHooksConfig`，nil = 零变化）：四个触点——`OnSessionStart`〔本会话对象的首个 Run 报 startup / resume、每次压缩后报 compact；返回的上下文原样作为 user 消息入史〔不 Record 事件〕，与可见范围内最近一份逐字相同时不重复追加〕、`OnUserPromptSubmit`〔模型调用前，仅人类输入轮；`Prevent` = 本轮不发起模型请求、以 `Reason` 为回复直接收束，`AdditionalContext` 追加在本轮用户消息之后〕、`OnPermissionRequest`〔审批卡发出前的观察点，只看不可改；载荷 `PermissionRequestEvent{Sess, Req, Args}`——`Req` 是完整聚合卡，`Args` 是与 `Req.Items` 同序同长的逐项入参原文〔第 i 项 = 发起 `Items[i]` 这次审批的工具调用带入的入参；空 = 该调用没带入参；是副本〕，合并卡 N 项一次观察、逐项取用〕、`OnTurnEnd`〔**每个执行体收尾都触发**，`Reason` = natural / interrupted / stopped / error——与 `TurnEpilogue` 的分工：后者只在自然收束触发、是记忆写通道的既有契约；仅 natural 收束可续行〔`Continue` + 非空 `Context`，一个人类轮上限 `MaxStopContinuations`=3〕——续行是系统注入的非人类轮，不经 `OnUserPromptSubmit`、不获 direct-human 权威，且先于 goal 自动续行〕。ctx = 运行取消面（回调期间用户停止即取消、返回值作废）；钩子 panic 由引擎兜底（`OnUserPromptSubmit` panic 按 fail-closed 阻断，其余无效果）。子代理面〔spawn / 拓扑〕不产生生命周期事件；挂起、会话删除、挂起超时不触发 `OnTurnEnd` |
 | `FinalGate` | | 收束质量门（`func(SessionBrief) *GateConfig`——按模式/任务形态开门；nil/返回 nil = 零变化。Checkers 为确定性判据（**归应用**——build/test 命令或自包对抗审查），失败回灌重跑（MaxRetries 负数=缺省 2、0=零回灌首验即报错——codex Guardian 普通/cyber 两档对位）、耗尽诚实报错；纯问答会话也会过门，闭包应按形态开门） |
 | `Channels` | | 消息渠道装配（nil/空 = 不装配零变化；条目 = `{ID, Model, Sink}`，ID 进程内唯一、Sink 非 nil 构造期校验）。编排面 `Manager.Channels()` 懒建总可用：入站 `Handle` 分流、常驻事件订阅出站、`Approve`/`Answer` 决议续流、`Cancel`/`Push`。渠道协议归适配器——三层结构与接入蓝图见下「渠道接入」 |
 
@@ -161,9 +162,19 @@ func (t *createOrder) Invoke(ctx context.Context, args json.RawMessage) (json.Ra
 
 要点：工具实现**不落审批语义**——写面审批由基座组装期 `hitl.WrapTools` 统一包装；批量优先、确定性部分（校验/ID 生成/抽取）在工具内部完成不经 LLM。Suspend 的自定义 `Info/State` 类型须先经 `einoext.RegisterSuspendState[T]()` 注册（checkpoint gob 序列化义务——业务不 import eino 即可满足，未注册首个挂起即报错）。
 
+**参数 schema 的两个面**：`contract.Schema` 上的字段是投影，给按字段子集消费的面（没带原文的工具的入参校验、auto 档评审载荷）；可选的 `Raw`（`json.RawMessage`，`json:"-"`——不进 JSON，`Schema` / `ToolInfo` 的 JSON 形状不变）是 JSON Schema 原文，非空时给两个面：①**模型可见面**——`tools.ParamsOf` 优先取原文，`oneOf` / `anyOf` / `$ref` / `$defs` / `format` / `pattern` / `default` / `const` / type 数组 / 非字符串 enum 等富关键字直达模型（原文解不出回落投影、不返回 nil）；②**入参校验**——`mid.Validate` 按原文校验、取代投影子集（原文里的 `required` / type 数组 / `additionalProperties` 都是真的；文案对位上游，如 `$.x must be string`，至多 20 条），写工具的入参不合法在审批之前就回喂、不出卡（见「审批名单」）。目前只有 `einoext.NewMCPFaces` 的工具由基座登记原文（并做根层归一：根层 `type` 缺省补 `object`）——原文是 MCP 客户端解码后的那一份，不是 server 线上原文；业务工具经 `tools.SchemaOf` / `InferTool` 来的 `Raw` 恒空，模型可见面与校验面都是投影（入参面不校验 `required` 的既有裁决不变）。
+
 ### 2. 审批名单（业务内容）
 
 `Approval: hitl.ApprovalConfig{…}` 定三件事：哪些工具算**写**（进审批矩阵）、各工具审批动作名、**ArgsForce 名单**（如“置完成”“commit”——任何模式/任务期授权不豁免，人工逐次批准）。三档会话模式（manual 逐写审批 / plan 计划卡 / auto 直过）由引擎按模式包装，名单不变。
+
+**外部授权咨询**（会话域授权之后、挂起之前）：`ApprovalConfig.ArgsGrantSource func(tool, args string) bool`（带入参——装配走 `Options.ArgsGrantSource`）与只给工具名的旧缝 `WriteGrantSource`；nil = 不咨询，fail-closed；返回 true 放行本次。两个缝取并集（先问新缝、放行即短路）。规则存储 / 匹配 / UI 归应用。只读白名单命令在 `ArgsSkip` 就直落，到不了授权面；子代理面（spawn auto / bg、拓扑子 auto）同样绑了缝，但 auto / bg 档首分支直落、缝零调用。
+
+**挂起项入参可查**：发卡时引擎把「挂起项 item_id → 入参原文」登记到会话——`Session.PendingItemArgs() map[string]string`（键与 `PendingItemTools()` 相同；是副本），给「本项目始终允许」这类按入参建规则的决议端点用。随会话记录落盘（`pending_args`，重启续接后带回；入参原文只在挂起期间在盘上——与 checkpoint 里挂起保存态的是同一份原文），换卡 / 超时 / 续流三处清挂起点一并清空；升级前落盘的挂起记录读出空映射、不报错；Fork 不带。入参原文不进事件载荷——事件面照旧只出 `plan[].summary` 摘要。
+
+**续流重放只按人的决议**：审批包装发起的挂起，Resume 重放同一次调用时不重算判定（`ArgsForceBy → ArgsForce → ArgsSkip → needsApproval` 只在首次调用求值）——挂起期间变松的授权（会话域写授权、授权缝放行、换档到 auto / guarded、`ArgsSkip` 放行、强制判定被撤、plan 轮与任务期授权）不会让被拒的调用执行：批准即执行，拒绝或无决议回喂拒绝信封。只能收紧的面（`ToolWrap` / `Hooks` / auto 档评审）在审批包装之外，重放时照旧重算。
+
+**入参按原文 schema 在审批前校验**：参数声明带原文（`Schema.Raw`，见「业务工具」）的工具，审批包装在首次调用判定之前预检入参——不合法（漏必填 / 类型错 / 声明了 `additionalProperties:false` 还带多余键……）直接回喂 `参数校验未过：…`，不进判定、不挂起、不到工具，模型自纠。评审包装与 `Hooks` 在审批包装之外：这类调用在 auto 档（评审开着）仍会先过一次评审模型、Pre 钩子照样触发。坏 JSON 入参不归预检拦（照旧走审批，批准后报「参数不是合法 JSON」）。无原文的工具不预检。
 
 ### 3. 提示词与 skill
 
