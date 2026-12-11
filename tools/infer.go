@@ -55,10 +55,25 @@ func SchemaOf(po *schema.ParamsOneOf) *contract.Schema {
 }
 
 // ParamsOf contract.Schema → eino ParamsOneOf（反向转换，与 SchemaOf 成对；
-// nil 入参 = nil 返回）。失败 nil——schema 是描述面，工具仍可用。
+// nil 入参 = nil 返回）。模型可见面的单点：带原文（Schema.Raw——只有 MCP 新面
+// 登记）且能解成 jsonschema.Schema 时用原文，富关键字（oneOf / anyOf / $ref /
+// $defs / format / pattern / default / type 数组 / 非字符串 enum …）直达模型
+// ——对位上游把 inputSchema 原样给 provider（adapters/src/model/
+// tool-transform.ts 的 jsonSchema(contract.inputSchema)）。原文解不出（不是
+// JSON / jsonschema.Schema 表示不了，如 draft-07 数组形 items）回落投影、不
+// 返回 nil；无原文走投影 = 既有路径。两条路都失败才 nil——schema 是描述面，
+// 工具仍可用。
 func ParamsOf(sc *contract.Schema) *schema.ParamsOneOf {
 	if sc == nil {
 		return nil
+	}
+	if len(sc.Raw) > 0 {
+		// 每次解一份新的：协议适配器会原地改 schema（OpenAI 排 required），
+		// 不能与契约面共享同一份。
+		var raw jsonschema.Schema
+		if json.Unmarshal(sc.Raw, &raw) == nil {
+			return schema.NewParamsOneOfByJSONSchema(&raw)
+		}
 	}
 	b, err := json.Marshal(sc)
 	if err != nil {

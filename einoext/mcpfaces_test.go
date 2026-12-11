@@ -33,7 +33,9 @@ import (
 )
 
 // TestMain stdio 替身子进程入口：EINOX_MCP_HELPER=1 时本测试二进制充当最小
-// MCP stdio server（echo/pwd/pid/env/chatty 五工具），否则正常跑测试。
+// MCP stdio server（echo/pwd/pid/env/chatty 五工具；另设 EINOX_MCP_HELPER_RICH=1
+// 时追加富 schema 工具——不设时清单不变，TestMCPFacesStdioChildLifecycle
+// 断言 ToolCount == 5），否则正常跑测试。
 func TestMain(m *testing.M) {
 	if os.Getenv("EINOX_MCP_HELPER") == "1" {
 		os.Exit(runStdioHelper())
@@ -61,6 +63,9 @@ func runStdioHelper() int {
 		_, _ = io.WriteString(os.Stderr, strings.Repeat("x", 200<<10))
 		return mcp.NewToolResultText("ok"), nil
 	})
+	if os.Getenv("EINOX_MCP_HELPER_RICH") == "1" {
+		addRichSchemaTools(srv) // 富 schema 替身（mcpschema_test.go）
+	}
 	if err := server.ServeStdio(srv); err != nil {
 		return 3
 	}

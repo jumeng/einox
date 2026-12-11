@@ -127,10 +127,7 @@ func (m *Manager) estimateContext(s *session.Session) ctxEstimates {
 // schemaTokens 参数 schema 的 JSON 形估算（nil = 0；marshal 失败容错 0——
 // 估算是治理信号不是精确账）。
 func schemaTokens(sc *contract.Schema) int {
-	if sc == nil {
-		return 0
-	}
-	if b, err := json.Marshal(sc); err == nil {
+	if b, ok := schemaJSON(sc); ok {
 		return estTokens(string(b))
 	}
 	return 0
@@ -138,13 +135,24 @@ func schemaTokens(sc *contract.Schema) int {
 
 // schemaChars 参数 schema 的 JSON 形字符数（批 B/D5——schemaTokens 同形）。
 func schemaChars(sc *contract.Schema) int {
-	if sc == nil {
-		return 0
-	}
-	if b, err := json.Marshal(sc); err == nil {
+	if b, ok := schemaJSON(sc); ok {
 		return estChars(string(b))
 	}
 	return 0
+}
+
+// schemaJSON 估算用的 schema JSON：按模型可见面计（原文非空用原文——它直达
+// 模型，按投影计会低估；上游同律，core/src/runtime/methods/context-usage.ts
+// 的 buildToolUsageDetail 用 inputSchema），否则投影 JSON。
+func schemaJSON(sc *contract.Schema) ([]byte, bool) {
+	if sc == nil {
+		return nil, false
+	}
+	if len(sc.Raw) > 0 {
+		return sc.Raw, true
+	}
+	b, err := json.Marshal(sc)
+	return b, err == nil
 }
 
 // emitUsage 流末 usage chunk 到达即发（每轮模型调用一次，react 多轮后值

@@ -56,6 +56,11 @@ const (
 // Schema 参数 JSON Schema 的最小子集（object 形）。与 eino ParamsOneOf 经
 // JSON 往返互转（einox/einoext 的 Adapt/Bridge 桥）。Minimum/Maximum 供
 // mid.Validate 数值边界校验（数值类型约束，声明了才校验）。
+//
+// 两份内容、两个消费方向：上面的投影字段给按字段子集消费的面（mid.Validate
+// 校验、auto 档评审载荷）；Raw 给模型可见面（tools.ParamsOf，非空即优先）。
+// 只有登记了原文的面（einoext MCP 新面）两份都有——经 tools.SchemaOf 来的
+// （全部内置工具、legacy 路径）Raw 恒空，模型可见面就是投影。
 type Schema struct {
 	Type        string             `json:"type,omitempty"`
 	Description string             `json:"description,omitempty"`
@@ -65,6 +70,10 @@ type Schema struct {
 	Required    []string           `json:"required,omitempty"`
 	Minimum     *float64           `json:"minimum,omitempty"`
 	Maximum     *float64           `json:"maximum,omitempty"`
+	// Raw 原始 JSON Schema 原文（透传面）：非空时模型可见面（tools.ParamsOf）
+	// 用它，上面的投影字段照旧供按字段子集消费的面（mid.Validate 等）使用。
+	// 不进 JSON 序列化——Schema / ToolInfo 的 JSON 形状零变化。
+	Raw json.RawMessage `json:"-"`
 }
 
 // ModelArgError 把工具参数反序列化错误翻译为面向模型的可行动文案（六层

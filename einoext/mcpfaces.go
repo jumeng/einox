@@ -799,9 +799,21 @@ func metaNumber(v any) (float64, bool) {
 	return 0, false
 }
 
-// mcpToolParams 远端 inputSchema → contract.Schema（tools.SchemaOf 同款 JSON 往返
-// 最小子集投影；失败 nil——schema 是描述面，工具仍可用）。未声明 type 时补
-// object（上游 normalizeInputSchema）。
+// mcpToolParams 远端 inputSchema → contract.Schema，两份内容：
+//   - 投影字段（tools.SchemaOf 同款最小子集 JSON 往返）：给校验面
+//     （mid.Validate）用。嵌套里有投影表示不了的形状（type 数组 / 非字符串
+//     enum / 布尔属性 schema / draft-07 数组形 items）时整体留空、只留恒真
+//     的根层 type——出错后目标里是解到一半的字段（数字枚举被解成
+//     ["","",""]），拿去校验会误伤；留空 = 不按属性设防（整个 Params 变 nil
+//     的话模型看到的是「无参数」）。
+//   - Raw（原文，模型可见面）：与投影同一份输入，经根层归一。不是线上原文
+//     ——客户端侧 t.RawInputSchema 恒空（mcp-go 没有 Tool.UnmarshalJSON，同
+//     进程传输也走 JSON 往返），拿到的是 mcp-go 解码后再序列化的那一份：根层
+//     只留 type / $defs / properties / required / additionalProperties，数字
+//     走 float64。
+//
+// 原文与投影都拿不到 → nil（投影失败即 nil 的既有行为；schema 是描述面，
+// 工具仍可用）。
 func mcpToolParams(t *mcp.Tool) *contract.Schema {
 	b := t.RawInputSchema
 	if len(b) == 0 {
@@ -811,13 +823,42 @@ func mcpToolParams(t *mcp.Tool) *contract.Schema {
 		}
 	}
 	var sc contract.Schema
-	if json.Unmarshal(b, &sc) != nil {
+	projErr := json.Unmarshal(b, &sc)
+	switch {
+	case projErr != nil:
+		sc = contract.Schema{Type: "object"}
+	case sc.Type == "":
+		sc.Type = "object" // 未声明 type 补 object（上游 normalizeInputSchema）
+	}
+	sc.Raw = normalizedRawSchema(b)
+	if sc.Raw == nil && projErr != nil {
 		return nil
 	}
-	if sc.Type == "" {
-		sc.Type = "object"
-	}
 	return &sc
+}
+
+// normalizedRawSchema 模型可见面的原文：根层 type 缺省（或不是非空字符串）时
+// 补 "object"，其余键原样——对位上游 normalizeInputSchema 的 type 分支
+// （adapters/src/mcp/descriptor.ts:54-68）。上游另两处归一（整体恒对象、
+// properties 恒对象）是 mcp-go ToolArgumentsSchema 再序列化的既有保证，不写
+// 到不了的分支；根层 type 声明成别的字符串时不动——与投影一致（上游是强制
+// 改写成 object）。整体不是 JSON 对象 = nil。
+// 按 json.RawMessage 逐键持有、值原样拼回：经 map[string]any 会让
+// encoding/json 把数字解成 float64 再写回（大整数精度丢、1e2 之类改形）。
+func normalizedRawSchema(b []byte) json.RawMessage {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(b, &obj) != nil || obj == nil { // JSON null 解进 map 是 nil 且不报错
+		return nil
+	}
+	var typ string
+	if json.Unmarshal(obj["type"], &typ) != nil || typ == "" {
+		obj["type"] = json.RawMessage(`"object"`)
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 // mcpCallOutput 上游 McpToolOutput 形状（模型与 UI 同一份投影——设计件 §6）。
