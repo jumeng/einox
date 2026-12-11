@@ -58,9 +58,8 @@ func (w *rawWriteTool) argsSeen() []string {
 // 当前会话（同一 Manager 的另一个会话拿到的是它自己的概要）；回调里改写入参
 // 只改到自己的副本，续流执行用的仍是原文。
 //
-// 咨询次数 = 写调用次数 + 挂起过的调用数：续流重放时 Invoke 重入，授权判定
-// 原位再求值一次（与旧缝 WriteGrantSource 同位同律，实测旧缝也是两次）——
-// 应用闭包不要假设「一次调用一次咨询」，也别在里面做有副作用的计数。
+// 咨询次数 = 写调用次数：续流重放只按人的决议、不重算判定（见 hitl 包
+// TestReplaySkipsJudgement），挂起过的调用重放时不再咨询——一次调用一次咨询。
 func TestArgsGrantSourceEngine(t *testing.T) {
 	const rawB = `{"path":"b.md"}`
 	wt := &rawWriteTool{name: "write_tool"}
@@ -117,10 +116,10 @@ func TestArgsGrantSourceEngine(t *testing.T) {
 	if got := wt.argsSeen(); !slices.Equal(got, []string{grantRawA, rawB}) {
 		t.Fatalf("续流执行应用原文（回调改写不得污染入参），工具实收 %q", got)
 	}
-	// 续流重放对挂起过的那次调用再咨询一次（见函数头注）。
+	// 续流重放不再咨询授权缝：挂起过的 b.md 那次调用只算一次（见函数头注）。
 	if got := seenNow(); !slices.Equal(got, []string{
-		s.SID + "|write_tool|" + grantRawA, s.SID + "|write_tool|" + rawB, s.SID + "|write_tool|" + rawB}) {
-		t.Fatalf("续流重放应把挂起过的那次调用再咨询一次，实得 %q", got)
+		s.SID + "|write_tool|" + grantRawA, s.SID + "|write_tool|" + rawB}) {
+		t.Fatalf("续流重放不得再咨询授权缝（一次调用一次咨询），实得 %q", got)
 	}
 
 	// 同一 Manager 的另一个会话：绑定跟着会话走。
@@ -129,7 +128,7 @@ func TestArgsGrantSourceEngine(t *testing.T) {
 	s2.SetState(session.StateRunning)
 	m.Run(context.Background(), s2, "写", nil, func(session.Event) {})
 	waitTurnSettled(t, m, s2, "第二个会话应免审收口")
-	if got := seenNow(); len(got) != 4 || got[3] != s2.SID+"|write_tool|"+grantRawA {
+	if got := seenNow(); len(got) != 3 || got[2] != s2.SID+"|write_tool|"+grantRawA {
 		t.Fatalf("另一个会话的咨询应带它自己的会话概要（追加在第 4 条），实得 %q", got)
 	}
 }

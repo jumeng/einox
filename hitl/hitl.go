@@ -88,8 +88,8 @@ type ApprovalConfig struct {
 	// 咨询位置、三个分支（manual / plan / edit 回落）、「ArgsForce 不被
 	// 豁免」与 WriteGrantSource 同；两个缝都设时任一放行即放行（先问本缝，
 	// 放行即短路——不必再问旧缝）。
-	// 咨询在每次 Invoke（含续流重放）时求值——挂起过的调用续流时会再咨询
-	// 一次：闭包不要假设「一次调用一次咨询」。
+	// 只在首次调用时咨询：本包装发起的挂起，续流重放只按人的决议、不重算判定
+	// （见 approvalTool.Invoke），挂起过的调用重放时不再咨询——一次调用一次咨询。
 	ArgsGrantSource func(tool, args string) bool
 }
 
@@ -204,7 +204,26 @@ func (a *approvalTool) externalGrant(args string) bool {
 
 func (a *approvalTool) Info() *contract.ToolInfo { return a.t.Info() }
 
+// Invoke 首次调用：判定（ArgsForceBy → ArgsForce → ArgsSkip → needsApproval）
+// → 免审直落 / 挂起等审批；续流重放：只按人的决议。
 func (a *approvalTool) Invoke(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
+	// 续流重放（本包装发起的挂起）：只按人的决议执行，不重算判定。重放是同一
+	// 次调用的 checkpoint 重入——判定若在这里重算，挂起期间授权只要变松（另一
+	// 会话登记了项目规则、换了档位、强制判定被撤……），重放就被判成免审直接
+	// 执行：人在卡上点了拒绝，被拒的调用照样执行，被绕过的决议还残留在会话里
+	// （让该会话后续挂起卡的超时兜底失效）。人的决议是对「这一次调用」的终局
+	// 回答，不被任何授权状态改写。对位上游：权限确认是 await 式，人应答之后
+	// 放行 / 拒绝的是同一次调用、不重新过规则（core/src/tool/executor/
+	// permission-flow.ts:373-413；「把已确认的调用当新操作重判」是其明文要避免
+	// 的根因）。
+	// 判据是「保存态的类型是 approvalState」，不是「ResumeStateOf 命中」：命中
+	// 还可能是他源恢复态（写面里的工具内层自己挂起），那类调用要照旧过判定
+	// ——见下方判定之后的恢复流分支。
+	if st, ok := contract.ResumeStateOf(ctx); ok {
+		if saved, ok := st.(approvalState); ok {
+			return a.resume(ctx, args, saved)
+		}
+	}
 	forced := false
 	if func() bool { // 参数级强制（T6 按人变体优先）：豁免路径全数让位
 		if f := a.cfg.ArgsForceBy[a.opName]; f != nil && f(contract.OperatorOf(ctx), string(args)) {
@@ -227,47 +246,15 @@ func (a *approvalTool) Invoke(ctx context.Context, args json.RawMessage) (json.R
 		return a.t.Invoke(ctx, args)
 	}
 
-	// 恢复流：此前在本工具处中断过（适配层经 ctx 注回保存态）
+	// 走到这里的恢复态只会是「他源」——写面里的工具内层自己挂起（ask_user /
+	// submit_plan 这一类），不是本包装发起的（那种已在入口按决议处理）。这类
+	// 调用照旧先过判定：判定说直落就直落（内层拿得到恢复态），判定说要审才到
+	// 这里，按 "" 槽决议、无决议 fail-closed。别删这个分支，也别把入口判定的
+	// 判据放宽成「ResumeStateOf 命中」：前者让 manual 档下它从 fail-closed 变成
+	// 重新挂起一张新卡，后者让 auto 档下它被截成 fail-closed 拒绝。
 	if st, ok := contract.ResumeStateOf(ctx); ok {
-		var saved approvalState
-		if s, ok := st.(approvalState); ok {
-			saved = s
-		}
-		var decision *contract.ApprovalDecision
-		if saved.ItemID != "" {
-			decision = a.src.TakeDecisionFor(saved.ItemID) // 合并决议多槽：按项领决议
-		} else {
-			decision = a.src.TakeDecision() // 旧单卡挂起态（升级前 checkpoint 重放）
-		}
-		if decision == nil {
-			// fail-closed：恢复但无决议 → 拒绝（绝不放行）。以工具结果形态回喂
-			// 模型（Go error 会终止整个 run——拒绝应让模型可见并可调整）。
-			return json.RawMessage(`{"ok":false,"error":"审批通道不可用（无决议到达），本次操作默认拒绝（fail-closed）——请向用户确认后再试"}`), nil
-		}
-		if !decision.Approve {
-			reason := decision.Reason
-			if reason == "" {
-				reason = "用户未提供原因"
-			}
-			// 信封走 marshal（安全审查 2026-09-06：reason 是用户自由文本，含引号/
-			// 换行时 Sprintf 手拼即非法 JSON——ToolResultDigest 解不出 ok 键会把
-			// 拒绝误判为成功；与 tools.Fail 同源形态）
-			env, _ := json.Marshal(map[string]any{
-				"ok":    false,
-				"error": "disapproved: " + reason + "——用户拒绝本次操作，请调整方案或向用户确认"})
-			return json.RawMessage(env), nil
-		}
-		// 批准：plan 档授权本轮后续写。强制审批卡例外（安全审查 2026-09-06）——
-		// ArgsForce 契约「人批准后本次代执行」「本确认不可被模式授权语义替代」：
-		// 批准一张强制卡不得顺带授予本轮全部写免审（放权面意外扩大）。
-		if a.mode == "plan" && !saved.Forced {
-			a.src.GrantTurn()
-		}
-		runArgs := string(args)
-		if saved.Args != "" {
-			runArgs = saved.Args
-		}
-		return a.t.Invoke(ctx, json.RawMessage(runArgs))
+		saved, _ := st.(approvalState) // 入口已截走本包装的保存态，这里恒为零值
+		return a.resume(ctx, args, saved)
 	}
 
 	// 新写调用 → 挂起等审批（适配层转引擎中断 → 存 checkpoint → 事件面卡片）
@@ -294,6 +281,48 @@ func (a *approvalTool) Invoke(ctx context.Context, args json.RawMessage) (json.R
 		}
 	}
 	return nil, &contract.Suspend{Info: card, State: approvalState{Args: string(args), ItemID: itemID, Forced: forced}}
+}
+
+// resume 审批续流：按项领决议——批准则执行（用挂起时保存的入参），拒绝或无
+// 决议回喂拒绝信封（无决议 fail-closed，绝不放行）。强制与否看保存态的
+// Forced（挂起时的判定）：重放不重算 ArgsForce / ArgsForceBy，「批准强制卡不授
+// 本轮」按挂起时的事实裁决。
+func (a *approvalTool) resume(ctx context.Context, args json.RawMessage, saved approvalState) (json.RawMessage, error) {
+	var decision *contract.ApprovalDecision
+	if saved.ItemID != "" {
+		decision = a.src.TakeDecisionFor(saved.ItemID) // 合并决议多槽：按项领决议
+	} else {
+		decision = a.src.TakeDecision() // 旧单卡挂起态（升级前 checkpoint 重放）
+	}
+	if decision == nil {
+		// fail-closed：恢复但无决议 → 拒绝（绝不放行）。以工具结果形态回喂
+		// 模型（Go error 会终止整个 run——拒绝应让模型可见并可调整）。
+		return json.RawMessage(`{"ok":false,"error":"审批通道不可用（无决议到达），本次操作默认拒绝（fail-closed）——请向用户确认后再试"}`), nil
+	}
+	if !decision.Approve {
+		reason := decision.Reason
+		if reason == "" {
+			reason = "用户未提供原因"
+		}
+		// 信封走 marshal（安全审查 2026-09-06：reason 是用户自由文本，含引号/
+		// 换行时 Sprintf 手拼即非法 JSON——ToolResultDigest 解不出 ok 键会把
+		// 拒绝误判为成功；与 tools.Fail 同源形态）
+		env, _ := json.Marshal(map[string]any{
+			"ok":    false,
+			"error": "disapproved: " + reason + "——用户拒绝本次操作，请调整方案或向用户确认"})
+		return json.RawMessage(env), nil
+	}
+	// 批准：plan 档授权本轮后续写。强制审批卡例外（安全审查 2026-09-06）——
+	// ArgsForce 契约「人批准后本次代执行」「本确认不可被模式授权语义替代」：
+	// 批准一张强制卡不得顺带授予本轮全部写免审（放权面意外扩大）。
+	if a.mode == "plan" && !saved.Forced {
+		a.src.GrantTurn()
+	}
+	runArgs := string(args)
+	if saved.Args != "" {
+		runArgs = saved.Args
+	}
+	return a.t.Invoke(ctx, json.RawMessage(runArgs))
 }
 
 // WrapTools 组装期包装：全量工具内层套 validate（入参 schema 子集校验）+

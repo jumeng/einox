@@ -172,7 +172,8 @@ type Options struct {
 	// 形状不同，基座不替应用挑字段）。是副本：回调改它影响不到续流与事件。
 	// 咨询位置（会话域授权之后、挂起之前；ArgsForce 不被豁免）与装配期绑定
 	// 同 WriteGrantSource；两个缝都设时任一放行即放行；挂起过的调用续流
-	// 重放时会再咨询一次。配套的查询面：挂起后 Session.PendingItemArgs()
+	// 重放时不再咨询（重放只按人的决议、不重算判定，见 hitl 审批包装）——
+	// 一次调用一次咨询。配套的查询面：挂起后 Session.PendingItemArgs()
 	// ——「始终允许」的决议端点按入参建规则时要查。
 	ArgsGrantSource func(sess SessionBrief, tool string, args json.RawMessage) bool
 	// AskAutoResolve 提问到点自动续行（D15，nil = 现行取消分支零变化）：
