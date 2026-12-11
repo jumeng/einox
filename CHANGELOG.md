@@ -2,6 +2,86 @@
 
 einox 版本日志。v0.5.0 起发布时实时维护；更早四版于 2026-09-07 回溯补档——v0.2.0/v0.4.0 为 tag 注文原文搬运（零转述失真），v0.1.1/v0.3.0 为区间提交提炼（无版本说明原文，细节以 git log 区间为准）。
 
+## v0.12.0（2026-12-12）
+
+自 v0.11.0（2026-12-08）以来 14 个提交（含 CHANGELOG / 装配文档两笔）、52 文件 +9.9k/−158。版本主线：**工具调用的身份与入参贯通钩子 / 审批 / 事件（调用 id、逐项入参原文、工具钩子上下文回喂），审批规则参数级匹配的入参面，MCP 工具参数 schema 原文直达模型与入参按原文校验**。公开面只增不改签名、零 API 破坏——消费者零改动即可升级；但这一版对消费者可见的行为变化比前两版多，单列「行为变化（升级前须知）」一节，升级前过一遍。依赖面无变化（eino 仍 v0.9.23）。
+
+### 新增：工具钩子——调用 id 与上下文回喂（engine/toolhooks.go + engine/toolhookctx.go——`ToolHookCall.CallID` / `AddContext`）
+
+- **载荷带调用 id**：`ToolHookCall.CallID`（Pre / Post 两个面）= 这次工具调用的 tool call id，与 `tool_call` / `tool_result` 事件的 `call_id` 是同一个键——同一次调用在钩子、审批、事件三处靠它对得上（对位上游四个工具事件 stdin 的 `toolCallId` / `tool_use_id`）。来源是 eino 工具节点：挂起续流的重放、重启后的 checkpoint 重放都是同一次调用、同一个 id。空 = 取不到（不经工具节点，或模型给了空调用 id）；唯一性不由钩子面保证——跨消息 / 跨面（主面与子代理面同挂，`Sess` 都是父身份）可能撞名，做键要连 `Sess`。只加观察字段，Pre / Post 的触发时机、次数、顺序不动。
+- **上下文回喂口 `ToolHookCall.AddContext(text)`**（Pre / Post 的回调里都能调，签名不动）：回喂的文本在本轮下一次模型调用前作为**一条 user 消息**注入（这批工具结果之后；多条以 `\n\n` 连接，按调用序排、同一调用 Pre 在前），经轮内消息序列入会话历史——史序 = 模型所见，次轮与续流后位置不变。只在回调期间有效（回调返回后再调是 no-op）；空 / 全空白忽略、不去重不截断。只开给主面：子代理面的调用、拓扑装配的 `AddContext` 为 nil。文本原样——前缀、包裹、上限、落盘归应用；不新增事件、不进会话事件流。对位上游工具 Hook 的 `additionalContext`（不进 tool result、作为这批 tool result 之后的附件、随历史持久化）。边界：挂起前回喂的随执行体丢弃——Pre 的上下文在审批挂起场景会丢（续流后由终局那次 Post 回喂的照常注入）；回喂的 user 消息会成为清窗兜底与超窗重装配的裁剪点（与 steering 注入同律）。
+
+### 新增：审批请求与审批观察点带调用 id / 逐项入参（contract/event.go + engine——`ApprovalItem.CallID` / `ApprovalReq.CallID`、`PermissionRequestEvent.Args`）
+
+- **审批请求带调用 id**：`ApprovalItem.CallID`（`json:"call_id,omitempty"`；合并卡逐项各带各的）+ `ApprovalReq.CallID`（顶层 = 首项镜像，旧回放 / 旧前端按 N=1 单卡渲染）。引擎从中断地址段取值（主面地址只有一个工具段；子代理面强制审批走父审批链时有两个，取最后一个）。旧载荷兼容（无 `call_id` 反序列化即空、空值省略键）；调用 id 不落 checkpoint，决议仍按 `ItemID`。
+- **审批观察点带逐项入参原文**：`PermissionRequestEvent.Args []json.RawMessage` 与 `Req.Items` **同序同长**——第 i 项 = 发起 `Items[i]` 这次审批的工具调用带入的入参原文（模型给的实参逐字，与 Pre 钩子的 `ToolHookCall.Args` 是同一份；是副本）。只走观察点这个内存载荷、不进事件载荷（事件面只出 `plan[].summary` 摘要）。对位上游 PermissionRequest 钩子的 stdin 必带 `toolInput`——这里就是它的数据源。观察点位置（路由裁决后、发卡前）与纪律（只观察：不可否决、不可改卡、不可应答）不变。合并卡 N 项仍是一次观察（上游一调用一条钩子），「一调用一条」由应用在观察点里逐项各发一条兑现——配合逐项的 `ItemID` 与 `CallID`，einox-work 的 PermissionRequest 钩子按「一个工具调用一条」落地（`requestId` 取项标识、`tool_input` 有值、合并卡 N 条）。
+
+### 新增：模型出口的调用 id 规范化（llm/toolcallid.go——`llm.NewToolCallIDModel`）
+
+- 挂在引擎的模型构造链上（`Vision → HistoryShape → SystemShape → ToolCallID → Recording`；降级链 / 主 / 子代理 / 摘要 / 拓扑子五面同挂）：模型给的**空调用 id 补生成**（`tc` + 16 位 hex）、**同一条 assistant 消息内的重复调用 id 给后者换新**（两个都执行）；流式「首见即定」——某 Index 的首个分片定 id、后续分片跟它。只改 id：工具名 / 入参 / 顺序 / 分片结构原样，正常 id 原指针透传；作用域 = 一次模型调用，重试按尝试隔离。
+- 修掉两个既有现象：空 id 的工具结果不入史（`runAccum.addToolResult` 的兜底行保留不动）；并行同 id 时续流后待批调用不执行（eino 工具节点按调用 id 登记已执行表）。与上游的有意差异见「边界与登记差异」。
+
+### 新增：审批规则参数级匹配的入参面（hitl/hitl.go + engine/manager.go + session——`Options.ArgsGrantSource`、`Session.PendingItemArgs`、`pending_args`）
+
+- **授权咨询带入参**：`hitl.ApprovalConfig.ArgsGrantSource func(tool, args string) bool`（装配走 `engine.Options.ArgsGrantSource func(sess SessionBrief, tool string, args json.RawMessage) bool`，经 `briefOf` 绑成会话级闭包注入；nil = 零变化 fail-closed）。`args` = 这次调用的入参原文（与 `ArgsSkip` / `ArgsForce` / `GuardedRisk` 是同一份；是副本）。`externalGrant` 先问新缝、放行即短路，未放行再问旧缝——两个缝并集（应用从旧缝切到新缝的过渡期互不抵消）。咨询位置同旧缝：会话域授权之后、挂起之前，manual / plan / edit 回落三个分支；`ArgsForce` / `ArgsForceBy` 不被豁免。旧缝 `WriteGrantSource` 签名与行为不动（一改，应用仓零改动就编译不过）。基座对位的是上游权限规则 `{toolName, ruleContent}` 里「入参拿得到」这个能力面；规则长什么样、怎么比归应用。
+- **挂起项入参可查**：发卡时把「挂起项 item_id → 入参原文」随会话登记（`Session.PendingItemArgs()`，键与 `PendingItemTools()` 相同；是副本），给「本项目始终允许」这类按入参建规则的决议端点用。随会话记录落盘（新增字段 `pending_args`，`omitempty`；重启续接后带回）——入参原文**只在挂起期间在盘上**（与 checkpoint 里挂起保存态的是同一份原文，不是新的暴露类别）；三处清挂起点（换卡 / 超时 / 续流）一并清空；升级前落盘的挂起记录没有 `pending_args`，读出空映射、不报错；Fork 不带。不放进 `ApprovalItem`——它是事件载荷（入会话事件流、转发前端、进金样），原文不该上事件流。
+
+### 新增：MCP 工具参数 schema 原文直达模型（contract/tool.go + tools/infer.go + einoext/mcpfaces.go + engine/usage.go——`contract.Schema.Raw`、`tools.ParamsOf`）
+
+- **契约 schema 带原文**：`contract.Schema` 加 `Raw json.RawMessage`（`json:"-"`——不进 JSON，`Schema` / `ToolInfo` 的 JSON 形状零变化）。两份内容、两个消费方向：投影字段（既有八个）给按字段子集消费的面（没带原文的工具的入参校验、auto 档评审载荷），`Raw` 非空时给模型可见面与入参校验面（校验见下一节）。
+- **MCP 新面登记原文并做根层归一**（`einoext.NewMCPFaces` 的 `mcpToolParams`）：原文 = 投影的同一份输入经 `normalizedRawSchema`——根层 `type` 缺省或不是非空字符串时补 `object`（对位上游 `normalizeInputSchema` 的 type 分支；声明了别的字符串只补缺不改写）；按 `json.RawMessage` 逐键持有、数字字面量原样。投影不可表示时（嵌套 type 数组 / 非字符串 enum / 布尔属性 schema / draft-07 数组形 `items`）整体留空、只留根层 `type: "object"`（根层 type 生效：入参不是 JSON 对象时被拦下，fail-closed）——此前是整个 `Params` 变 nil、模型看到「这个工具没有参数」。
+- **模型可见面的单点** `tools.ParamsOf` 优先取原文：带原文且能解成 `jsonschema.Schema` 就用原文——`oneOf` / `anyOf` / `$ref` / `$defs` / `format` / `pattern` / `default` / `const` / `additionalProperties` / type 数组 / 非字符串 enum / 数量与长度约束直达模型；解不出回落投影、不返回 nil；无原文 = 既有路径逐字节不变（全部内置工具与 legacy 路径 `Raw` 恒空）。`einoext/adapt.go` 零改动（`adaptTool.Info` 每次模型请求都走 `ParamsOf`）。
+- **上下文估算按模型可见面计**：`engine/usage.go` 的 `schemaTokens` / `schemaChars` 收敛到 `schemaJSON`——原文非空用原文（对位上游 `buildToolUsageDetail` 用 `inputSchema`）；`ContextBudget` 账本与 `usage` 的 est_tools 同口径。
+
+### 新增：工具入参按原文 schema 在审批前校验（mid/rawschema.go + mid/validate.go + hitl/hitl.go——`mid.RawSchemaCheck`）
+
+- **校验器**：`mid/rawschema.go` 逐函数移植上游 `core/src/tool/json-schema.ts` 的 `validateJsonSchemaValue`（镜像 `fec97590`）——`oneOf`（恰一）/ `const` / `enum`（按 `Object.is`）/ `type`（字符串或数组）/ `required` / `properties` 递归 / `additionalProperties === false` / `minLength` / `maxLength` / `minItems` / `maxItems` + `items` 递归 / `minimum` / `maximum`；不认 `anyOf` / `allOf` / `$ref` / `$defs` / `format` / `pattern` / `multipleOf` / `default` / `uniqueItems`（上游也不认）。逐条行文与上游 errors 逐字一致（含顺序），回喂 `参数校验未过：…` 至多 20 条（对位 `errors.slice(0, 20)`）。为此搬了五处 JS 语义（对象键序、`Object.is`、字符串长度按 UTF-16 码元、文案里数字的写法、`const` / `enum` 与 `type` 同时失败两条都报）；保序解码设 10000 层嵌套上限（基座自定）。
+- **接线两处**：①`mid.Validate` 带可解原文时按原文校验、**取代**投影子集（原文就是模型看到的那一份 schema，`required` / type 数组 / `additionalProperties` 都是真的）；原文没有 / 解不出 → 投影子集，既有路径逐字节不变。②审批包装（`approvalTool.Invoke`）入口在恢复态判定之后、首次调用判定之前预检（`mid.RawSchemaCheck`）——入参不合法不进判定、不挂起，直接交给内层链（Guard 照常计同参次数、ErrFeed 转信封、`validateTool` 以同一份校验回喂）。校验在审批之前对位上游 `call-runner`（schema 校验 → 权限确认）：入参不合法的调用注定失败，不该让人为它点一次批准。
+- **作用域只对带原文的工具**（= `einoext.NewMCPFaces` 的全部工具）：内置工具与 legacy 路径 `Raw` 恒空，模型可见面、校验面（投影子集、入参面不校验 `required` 的 2026-08-29 裁决）、判定序逐字节不变。
+
+### 修复
+
+- **工具钩子 Pre 在挂起续流的重放上不再重复触发**：`hookedTool.Invoke` 入口读 `contract.ResumeStateOf`，是恢复流即跳过 Pre（不变量：一次工具调用、Pre 只跑一次；对位上游 PreToolUse → 审批〔同一调用内等答复〕→ handler，Pre 不重跑）。不分挂起种类、不加开关；Post 不动（挂起时以 Err=Suspend 观测一次 + 续流后以终局结果观测一次，仍两次）。代价：挂起期间变严的策略不在重放时重算（与上游「Pre 以调用时刻为准」同律）——要「重放时刻重算」的门禁走 `ToolWrap`。
+- **reasoning 在途界按位置判**（`llm/shape.go`）：`shapeMessages` 的在途界由「最后一条 user 消息」改为「最近一条开轮 user」（新增 `lastTurnStart`：连续 user 段的前一条是 tool 消息即整段算工具结果之后插入、跳过）。旧界下，工具结果之后注入的 user 消息（钩子上下文 / 运行中补充 / 系统通知 / 打断标记……引擎里十处注入、五处不带任何 Extra 标记，按标记修不干净）会把本轮全部带 tool_calls 的 assistant 判成已结算轮、剥掉 reasoning / thinking——开着 thinking 的模型在每个回喂步都违规（Anthropic「when you return tool results, you must pass the thinking blocks … back to the API, complete and unmodified」；DeepSeek 带 tools 的请求必须回传 `reasoning_content`，否则 400）；claude 适配器出站抓包实测旧界下带 tool_use 的 assistant 没有 thinking 块。不改导出面、不新增选项；两分规则的另一半（已结算轮可剥）不动。
+- **审批续流重放只按人的决议**（`hitl/hitl.go` 的 `approvalTool.Invoke`，修缺陷）：入口先判恢复态——保存态类型是本包装的 `approvalState` 就直接走续流（批准执行、拒绝 / 无决议回喂拒绝信封），不再重算 `ArgsForceBy → ArgsForce → ArgsSkip → needsApproval`。修前：挂起期间变松的授权（会话域写授权 / 外部授权缝 / 换档到 auto 或 guarded / `ArgsSkip` 放行 / 强制判定被撤 / plan 轮与任务期授权——立项实测十种变松里九种）会让被拒的调用仍执行；被绕过的决议残留在决议表里，`ClearPendingIf` 见决议表非空即让位——该会话后续所有挂起卡的超时兜底全部失效。基座里会发起挂起的四处，`ask_user` / `submit_plan` / 评审包装三处都在入口先判恢复态，本笔向它们对齐（对位上游：人的应答之后只有「钩子改写了入参」才重判，否则按 `result.allowed` 返回）。授权缝的咨询次数随之回到「一次调用一次」。首次调用的判定顺序、挂起的发起、`approvalState`（gob）、事件载荷、金样不动。
+- **流式看门狗的 DATA RACE**（`llm/timeout.go`）：`timeoutModel.Stream` 的看门狗 goroutine 起来后首行才读包级 `idleTimeout`，与测试收尾把它写回的写并发——全量门 `go test -race ./...` 偶发 `llm` 一包 FAIL（两个文件自 init 提交起没动过，与近期改动无关）。goroutine 起来之前读进局部变量；不加专门测试（竞态窗口是调度时序，确定性造不出来），靠修前 / 修后压测对照。
+
+### 行为变化（升级前须知）
+
+公开 API 零破坏，但下面五处是消费者可见的行为变化（另两条附后）：
+
+1. **`OnPermissionRequest` 观察点的载荷新增逐项入参原文**（`Args`），并带逐项调用 id。经它兑现的 PermissionRequest 钩子由此具备「`requestId` 取项标识、`tool_input` 有值、合并卡 N 条」的数据前提——依赖旧形态（`requestId` = 卡 id、`tool_input` 为 null、合并卡只发一条）的钩子消费者要按新形态对。
+2. **模型出口的调用 id 被规范化**：空调用 id 补生成、同一条 assistant 消息内的重复调用 id 换新——事件流里的 `call_id`（以及审批请求、钩子载荷里的同一个键）不再因模型给空 id 而为空，且在同一条消息内不重复（跨消息的唯一性仍由模型保证）。
+3. **MCP 工具（`einoext.NewMCPFaces`）的模型可见 schema 从「投影 / nil」变成完整原文**：富关键字直达模型；此前 schema 不可投影的工具从「模型看到无参数」变成完整 schema，`$ref` 属性从「不限」变成真正的 `$ref`；上下文估算里 MCP 工具的 schema 按原文计。兼容端点可能拒收富 schema（整轮 400）——原样透传、不做兜底。
+4. **带原文的工具入参不合法不再出审批卡**：漏必填 / 类型错 / `additionalProperties:false` 下带多余键…… → 直接回喂 `参数校验未过：…`，不进判定、不挂起、不到 server，模型自纠；校验文案从「`params.x 必须是 string(实际 number)`」变成上游行文「`$.x must be string`」。只对带原文的工具（MCP 新面）生效，内置工具不变。
+5. **续流重放不再重算授权判定**：审批挂起过的调用，Resume 时只按人的决议——挂起期间变松的授权不再让被拒的调用执行；授权缝（`WriteGrantSource` / `ArgsGrantSource`）的咨询次数 = 写调用数（挂起过的调用重放时不再咨询）。
+
+另两条：**续流重放不再触发 Pre 钩子**（一次调用 Pre 只跑一次——按调用计数的钩子不会重复记账；挂起期间变严的策略不在重放时重算）；**运行中补充 / 系统通知 / 打断标记之后的工具循环 reasoning 也保留**（与没有补充时同律，略费 token）。
+
+### 边界与登记差异
+
+- **调用 id 规范化与上游的有意差异**：上游对空串调用 id 不补生成；同一条响应内同 id 的调用按 id 去重、丢弃后者（其前提是「同 id = 同一个调用被重复投递」）。基座改为空 → 补生成；同一条消息内重复 → 给后者换新 id、两个都执行——拼接后的 assistant 消息里不同的 Index 就是不同的调用，丢掉后者等于少执行模型要的调用。
+- **`CallID` 的唯一性与入参的来路**：跨消息 / 跨面可能撞名，做键要连 `Sess`；空 = 取不到。基座没有改写入参的机制——钩子与审批观察点拿到的入参是这次调用实际带的（上游是 PreToolUse `updatedInput` 改写后的）。`requestId` 的生命周期：上游 `perm_<uuid>`、每轮弹窗一个；基座取项标识 `ItemID`（`i` + 6 位 hex）——格式不同、语义同（一次权限请求一个），重判换新 id 的那套基座没有。
+- **钩子能不能应答**：上游 PermissionRequest 钩子能 allow / deny / 改入参 / 给权限建议，并与人的应答竞速；基座只观察，且观察点在发卡之前同步跑——钩子链慢会推迟审批卡出现。审批卡面：上游并行待审调用各弹各的，基座聚合一张卡 N 项（既有产品决定）；合并卡 N 项一次观察、项序 = 模型调用序（实测稳定，不升格为契约）。
+- **工具钩子上下文回喂**：上游每条上下文是独立附件（支持的模型上与同批附件合成一条 system）、全仓 `<system-reminder>` 包裹；基座一步合成一条 user 消息（多条 `\n\n` 连接），前缀 / 包裹 / 上限 / 落盘归应用。Anthropic 协议下基座发成 tool_result 之后的一条独立 user（适配器只合并相邻的 tool-result；上游折进本批最后一个 tool_result）——真端点未实测，只钉现状。子代理面与拓扑装配不回喂（上游子代理内不跑钩子）。
+- **授权缝与入参面**：两个授权缝并存（过渡期）——两缝并集，旧缝只拿得到工具名，带内容的规则会被它放大成整工具放行（应用要么只设新缝、要么自己保证两缝口径一致）；基座的旧缝保留。只读白名单命令在 `ArgsSkip` 就直落，到不了授权咨询面；子代理面（spawn auto / bg、拓扑子 auto）同样绑了缝，但 auto / bg 档首分支直落、缝零调用。`PendingItemArgs` 是按键寻址的映射（合并卡一卡 N 项，逐项决议用 `PendingItemArgs()[itemID]`，全批由调用方遍历）。
+- **续流重放只按人的决议**：只能收紧的面（`ToolWrap` / `Hooks` / auto 档评审包装）在审批包装之外，重放时照旧重算；bg 档的审批包装从不挂起，`approvalState` 重放落不到它上；决议表残留不另加清理（修后不再产生；内存态，新进程无存量）。相邻差异（登记，不在本版）：决议端点逐项两次时第二笔可能失败；挂起期间换档立即生效（已挂起的那次调用仍按决议）；`ClearPendingIf` 不清多参与者批次的 `pendingTarget`。
+- **MCP schema 原文**：原文不是线上原文——是 MCP 客户端（mcp-go）解码后再序列化的那一份：根层只留 `type` / `$defs` / `properties` / `required` / `additionalProperties`（draft-07 `definitions` 解码时改名、引用同步改写），根层 `title` / `description` / `$schema` / `oneOf` / `anyOf` 丢，数字走 float64（大整数精度丢），根层 `type` 是数组时 `tools/list` 解码整个失败（`tool_list_failed`）；要拿线上原文得绕过 mcp-go 的解码，另立项。根层归一只做 type 分支（声明了别的字符串只补缺不改写；上游强制改写成 `object`）。`jsonschema.Schema` 字段集外的关键字（非标准 `nullable`、自定义 `x-`）在 `ParamsOf` 被丢；原文是它表示不了的形状（draft-07 数组形 `items`、`required` 里有非字符串）时模型可见面回落到 `{"type":"object"}`（估算仍按原文计，偏大）。Claude 协议端点：eino-ext claude 适配器只取根层 `properties` / `required`，根层 `$defs` / `additionalProperties` 不上线、嵌套 `$ref: "#/$defs/…"` 悬空（真端点怎么反应未实测）；OpenAI 协议整体上线。评审载荷仍用投影；checkpoint 字节随之带原文。
+- **入参按原文校验**：只对带原文的工具生效（上游对所有带 `inputSchema` 的工具校验，含内置）——有意不一致。评审包装与钩子面在审批包装之外：入参不合法的调用在 auto 档（评审开着）仍会先过一次评审模型、Pre 钩子照样触发，之后才到预检 / 校验（上游是校验在 PreToolUse 之前；要前移得改 `wrapFace`，另立项）。坏 JSON 入参不归预检拦（照旧走审批，批准后报「参数不是合法 JSON」）。回喂是 JSON 信封，不移植上游给模型的 `<tool_use_error>InputValidationError: …` 英文格式化。`errors` 里的属性序 = mcp-go 解码面之后的 `properties` 序（字母序），不是 server 的声明序。模型可见面与校验面在一个形状上不一致：原文是 `jsonschema.Schema` 表示不了的形状时，`ParamsOf` 回落到留空的投影（模型看到 `{"type":"object"}`），校验面按原文（入参 `{"xs":"not array"}` 报 `$.xs must be array`）——两处「解不出」不是同一个判据（上游两处用同一份 schema）。不逐位对齐：JS 原型链的边角（属性名叫 `toString` 之类时 `key in value` 恒真）、孤立代理项的转义；钩子改写入参后的再校验没有对位需要（Pre 钩子不能改写入参）。嵌套上限 10000 是基座自定（与 `encoding/json` 解进 any 的上限同值；`Token()` 这条路不走它的深度检查，不设上限超深入参会打穿 goroutine 栈）。
+- **reasoning 在途界**：位置分不出「插入」与「打断后再问」（打断标记后直接再问），被打断那轮的 reasoning 多留一条——两家协议都合法，只略费 token。「已结算轮可剥」的 DeepSeek 一侧存疑（现行文档要求带 tools 全量回传 `reasoning_content`，与基座两分规则相抵；结论出自 2026-08-26 探针，设计件已不存在、没有真端点可验）——另账复核，本版不动那一半。
+- **装配文档**：`docs/04-assembly.md` / `docs/03-capabilities.md` 补登记本版各缝（Options 表 `ArgsGrantSource` 新行与 `Tools` / `Hooks` / `ContextBudget` / `Approval` / `LifecycleHooks` 各行、业务工具与审批名单两节、事件流表 `call_id`、模型面表在途界与调用 id 规范化）。既有欠账不顺手补：Options 表里 `AutoReview` / `Goal` / `WriteGrantSource` / `AskAutoResolve` / `WorkspaceMounts` / `ModelChangeNote` / `ModelRecorder` 七个字段没有行（另账）。
+
+### 验证
+
+- 工具钩子：`TestHookPre*`（`engine/toolhooks_resume_test.go`，审批批准 / 拒绝续流、普通调用、非审批挂起、并行单挂起 / 双挂起、续流后新调用照跑 Pre、重启后 checkpoint 重放、挂起前 Pre 拒绝仍拦下）、`TestHookCallID*`（`engine/toolhooks_callid_test.go`，含子代理面 spawn 与 Pre 拒绝时补发的 Post）、`engine/toolhookctx_test.go` 25 件（串行 / 并行批 / 审批挂起批准·拒绝续流 / 重启后 checkpoint 重放 / Pre 拒绝 / spawn 子面 / 拓扑两形态 / 取消 / 回调返回后失效 / 门回灌 / 超窗重装配 / 与 steering 的相对序 + 泵侧插入白盒）。
+- 调用 id 与入参观察点：`TestApprovalCallID*`（`engine/approval_callid_test.go`：单卡 / 合并卡 / 与钩子面对得上 / 旧载荷兼容 / 批一拒一·全批·全拒 / 子代理面）、`TestApprovalArgs*`（`engine/approval_args_test.go`：单卡原文 / 合并卡与 Items 同下标配对且 = Pre 钩子实参 / 事件载荷不带原文 / 子代理面 / 观察点仍在发卡前）、`llm/toolcallid_test.go`（Generate / Stream / 作用域按调用 / 错误透传 / 生成 id 不相撞）+ `engine/toolcallid_test.go` 十条端到端（空 id 入史 / 空 id 挂起续流 / 并行同 id / 流式三种分片形态 / 正常 id 不动 / 记录面 / 子代理面 / 空 id 提问被忽略后回执配对）。
+- 入参面：`hitl/argsgrant_test.go` 五条 + `engine/argsgrant_test.go` 两条 + `engine/pendingargs_test.go` 六条 + `session/pendingargs_test.go` 五条（缝拿到工具名与入参原文逐字、与旧缝并集、`ArgsForce` 不被豁免且缝零调用、落盘恢复、三处清挂起点、`approval_request` 载荷不含原文）；`hitl/replaydecision_test.go` 九条 + `engine/replaydecision_test.go` 六条（15 条顶层 + 65 个子测试：缺口本体、重放不重算、首次调用判定顺序与短路点、他源恢复态十五个组合、合并卡批一拒一 × 十种变松只执行被批准的、决议被消费无残留、重启续接同律）。
+- 在途界：`llm/shape_inflight_test.go` 七条（含红线穷举——长度 1~7 的全部角色序列 × 两种 kind；claude 适配器 wire 抓包）+ `engine/inflightboundary_test.go` 两条。
+- MCP schema：`tools/schemaraw_test.go` 四条、`einoext/mcpschema_test.go` 七条（含 OpenAI 协议线上 `tools[].function.parameters` 全到、Claude 协议钉适配器限制、真实 stdio 传输）、`engine/usageschema_test.go` 一条。
+- 入参校验：`mid/rawschema_test.go`——`TestRawSchemaOracleVectors` 以**上游实现当黄金向量**（`validateJsonSchemaValue` 跑出 `mid/testdata/oracle-tool-input-schema.json`，127 例〔合法 59 / 不合法 68〕的 `valid` 与 `errors` 逐字含顺序全等；变异检查 25 处全杀）+ `TestValidateRawBranch`；`hitl/rawschema_test.go` 五条（六档位不合法不挂起 / 同参第 3 次起 `repeat_note` 仍在 / 预检不在重放路径上 / 无原文的写工具零影响 / 入参不合法不问任何判定缝）；`engine/rawschema_test.go` 一条端到端（不合法 → 零 `approval_request`、本轮收束、信封回喂、工具零触达）。
+- `llm` 看门狗：`go test -race ./llm/ -run TestTimeoutStreamNormalFlow -count=3000` 修前在上一提交上首跑即红、修后三跑零；`llm` 全包 `-count=200 -race` 零。
+- 全量门 `go build ./... && go vet ./... && go test -race -count=1 ./...` 在本提交的树上三跑全绿（26 包、零 DATA RACE）；linux/windows 交叉编译过；gofmt 干净。
+
 ## v0.11.0（2026-12-08）
 
 自 v0.10.0（2026-12-07）以来 5 个提交（含 CHANGELOG 两笔）、28 文件 +4.8k/−145。版本主线：**子会话记录缝（`SubAgentsConfig.ChildSessions`——einox-work D12 基座缝）与逐轮变更备份缝（`Options.TurnBackup`——einox-work D2 基座缝）**。两缝各自 additive、nil 即零行为变化；既有 API 零破坏（`applypatch.applyOps` 为包内函数，公开的 `Apply`/`ApplyMounts`/`ApplyDry` 签名不变）——消费者零改动升级。
